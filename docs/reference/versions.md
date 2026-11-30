@@ -20,6 +20,7 @@
 
 | 版本 | 构建时间 | SMX 字节 | SHA256（前 16 位） | 包内容 | 编译器 |
 |---|---|---:|---|---|---|
+| 2.3.3 | 2026-11-30 22:36 | 277,503 | `4B2B9BCF86298E53` | SMX + 3×gamedata（另附 `-full.zip`） | 1.12.0.7260 |
 | 2.2.11 | 2026-11-25 18:32 | 143,079 | `ACEC74E98B753553` | SMX + gamedata（另附 `-full.zip`） | 1.12.0.7220 |
 | 2.2.8 | 2026-11-20 16:04 | 122,874 | `07B63555DCEAF4A1` | SMX + gamedata（另附 `-full.zip`） | 1.12.0.7220 |
 | 2.2.7 | 2026-11-20 13:42 | 121,504 | `63954CA566B1423C` | SMX + gamedata | 1.12.0.7220 |
@@ -35,6 +36,17 @@
 | 2.1.6 | 2026-11-19 10:36 | 83,036 | `A667A873B8D35C72` | SMX + 源码 + README | 1.12.0.7260 |
 
 > 说明：2.2.0–2.2.4 只有 SMX，没有打包 ZIP。2.2.5 起恢复打包但**不再包含源码**，目标是「只装成品」的用户。需要源码请用仓库内 `scripting/`。
+
+### v2.3.3 完整哈希
+
+```
+tankdirector_menu.smx                  4B2B9BCF86298E535ED6B13EB79CD988DD5860DC72CC6F65F9D24A5C998164F2
+tankrun_firstrock.txt                  C9FAFBCB1E4AC69BC889EB79F57509077FB0496DBB1F41BD5F5D5A08CE02A3C1
+tankrun_wipe.txt                       4394ADCD77E3D3EDD6FA672454C5A97DF102D7548505B9FF0EFA22849D8AB496
+tankrun_rocktarget.txt                 D98F2EEEC592C6E62F04CEA54228FCE2813A58E3DDEC68C5920106DCB0BCE4CE
+TankRun-Control-Center-v2.3.3.zip      4D095DA906C309E9FEE3C92AFA575FA2D2235CE27D1F6D250D78CBEEF8DA9E66
+TankRun-Control-Center-v2.3.3-full.zip 47F2C045FF5E62F2B9EF8D01743F329D65D1C46E573AAA2B40608516E4D995B1
+```
 
 ### v2.2.11 完整哈希
 
@@ -52,6 +64,7 @@ ACEC74E98B753553EBC3A0CD40CE78B16D9C08FA3381F536655783BD3DE62211
 
 | 版本 | Code | Data | Stack/heap | Total |
 |---|---:|---:|---:|---:|
+| 2.3.3 | 694,448 | 280,896 | 19,480 | 994,824 |
 | 2.2.11 | 345,416 | 151,780 | 19,480 | 516,676 |
 | 2.2.8 | 288,928 | 120,044 | 25,304 | 434,276 |
 | 2.2.7 | 286,496 | 118,756 | 19,480 | 424,732 |
@@ -63,6 +76,7 @@ ACEC74E98B753553EBC3A0CD40CE78B16D9C08FA3381F536655783BD3DE62211
 
 | 版本 | 主要内容 | 验证状态 |
 |---|---|---|
+| **2.3.3** | `2.3` 系列正式版汇总：新增二号规则菜单（`!tank2` / `sm_tank2`）与全菜单/状态 UTF-8 字节预算治理（分页 `<=400B`、单行 `<254B` 零截断）；新增近距骗石（`0..64u`）脱离 `ProximityThink` 捕获球连续 `3 ticks` 极速处死 + `OnDetonate` 兜底、四通道 OR 命中免死（覆盖全体 `team==2` 真人/Bot、`god 1`、倒地零伤碎裂、机枪手与死门秒杀，命中同 tick 解锁出拳）与延迟快踢保留在飞原石完整伤害（`tr_bait_rock.inc`）；新增骗拳处死与 5 路 OR 对人真实命中免死（`tr_bait_punch.inc`）；新增投石锁定目标真实 Tank 本体全距离穿墙常亮描边（仅目标本人可见，离手/打断/死亡同帧清零，`tr_rock_glow.inc` + `tankrun_rocktarget.txt`）；新增死门模式（倒地即死 + `<40 HP` 濒死黑白视野与心跳门控）、免友伤（含油桶火焰调用栈归因）与免涉水减速（`tr_v23_rules.inc`）；内嵌真人席位自动补 Bot、私聊 10 秒挂机清位、跳过开场动画、合作团灭快进（`tr_flow.inc` + `tankrun_wipe.txt`）及 Tank 刷新提示音 `Scavenge.point_scored` | 7/7 目标 `spcomp 1.12.0.7260 -E` 零警告编译通过；与已实测验收的 `v2.3.3-test (7a7d419c)` 核心段同源核验及 `-full.zip` 独立重编五核心段逐字节一致；隔离专服与本地实机近距骗石/死门/描边多轮回归通过；多人满载、Linux 与 128 tick **待实测** |
 | **2.2.11** | 整合 PR #1 分阶段拳种/距离与四类投石动作/视角控制（`tr_attacks.inc`）；参数表扩至 81 项（容量 84）并新增 4 项 `tank_stuck_failsafe` 原生参数；M08 首石升级为方案 1b（出生即严锁防落地拳、默认禁时间超时、区分抬手前后硬直防木桩、新增拍车/障碍物独立开关 `tankrun_firstrock_allow_props`、新增落地近距极速原版右键扔饼与远距拍障过滤）；S16 砸地拳保护与锁视角保留 Pitch 抬角/抬手后延迟采样；M02 死亡槽位次帧快速回收与自伤/处死伤害豁免；M04 目标跳过倒地与被控 + 200u 距离滞回；诊断快照补强 | 全目标 `-E` 严格编译与双构建签名核验通过；其核心方案 1b/极速扔饼基线（`v2.2.10`）已于 2026-11-25 在 Steam 本地单人 `c1m2_streets` 完成 145 只 AI Tank 实测（0 报错、0 漏拳、113 次投石激活 100% 闭环、25 次极速首石 50–60ms 拉起）；`v2.2.11` 远距拍障过滤及多人/其余地图/128 tick **待实测** |
 | **2.2.8** | 普通难度用遮挡刷点、高难度用前线刷点；`tankrun_spawn_visibility` 可在菜单覆盖（0 跟随难度 / 1 遮挡 / 2 前线） | 编译与静态算例通过；真实地图遮挡分布与出生分布**待玩家实测** |
 | **2.2.7** | 投石起手/目标预测/出手方向/碰撞交还引擎；插件只做近战保护与真实离手确认；移除插件侧专家预判改写与 `tankrun_rock_expert_lock` | 编译通过；近身骗石玩法**待实测** |
@@ -92,28 +106,28 @@ ACEC74E98B753553EBC3A0CD40CE78B16D9C08FA3381F536655783BD3DE62211
 
 | 插件 | 版本 | 来源 |
 |---|---|---|
-| `tankrun_capacity` | 1.3.0 | `tankrun_capacity.sp:29` |
-| `tankrun_human_seats` | 1.1.0 | `tankrun_human_seats.sp:11` |
-| `tankrun_tick_telemetry` | 1.2.0 | `tankrun_tick_telemetry.sp:13` |
-| `tankrun_m08_probe` | 1.0.0 | `tankrun_m08_probe.sp:8` |
+| `tankrun_capacity` | 1.3.0 | `tankrun_capacity.sp:32` |
+| `tankrun_human_seats` | 1.3.0 | `tankrun_human_seats.sp:34` |
+| `tankrun_tick_telemetry` | 1.2.0 | `tankrun_tick_telemetry.sp:16` |
+| `tankrun_m08_probe` | 1.0.0 | `tankrun_m08_probe.sp:11` |
 | `tankrun_spawn_logger` | 0.1.0 / 0.2.0 / 0.2.1 / 0.2.2 / 0.2.3 | 各 `.sp` 内 `PLUGIN_VERSION` |
-| `tankrun_control`（M01 诊断骨架） | 0.1.0 | `tankrun_control.sp:6` |
+| `tankrun_control`（M01 诊断骨架） | 0.1.0 | `tankrun_control.sp:9` |
 
-注意：`tankdirector_menu` 自 v2.2.0 起**内嵌** `tankrun_capacity.sp`（`#define TR_EMBEDDED_CAPACITY`）。独立发布的 `tankrun_capacity.smx` 是给高容量档单独部署用的，两者不要同时启用。
+注意：`tankdirector_menu` 自 v2.2.0 起**内嵌** `tankrun_capacity.sp`（`#define TR_EMBEDDED_CAPACITY`），自 v2.3 起**内嵌** `tankrun_human_seats.sp`（`#define TR_EMBEDDED_HUMAN_SEATS`）。独立编译出的 `tankrun_capacity.smx` / `tankrun_human_seats.smx` 仅供单独部署场景使用，不要与控制中心同时启用。
 
 ## 文档版本
 
 | 文档 | 时点 | 说明 |
 |---|---|---|
 | `docs/tankrun-control-center.md` | 2026-11-15 → 11-20 | 按版本**倒序**追加的变更记录，各节描述当时版本 |
-| `docs/player/README.md` | 2026-11-25 | v2.2.11 玩家速查入口（完整说明在 [user-guide](../user-guide/control-center.md)） |
-| 本文件 | 2026-11-25 | 更新至 v2.2.11 |
+| `docs/player/README.md` | 2026-11-30 | v2.3.3 玩家速查入口（完整说明在 [user-guide](../user-guide/control-center.md)） |
+| 本文件 | 2026-11-30 | 更新至 v2.3.3 |
 
 ## 已知的版本表述冲突
 
 | 位置 | 声明 | 正确读法 |
 |---|---|---|
-| `AGENTS.md`、`docs/scope.md`、`docs/coordination/command-board.md`、`docs/research-roadmap.md` | 「当前主线」= v2.0.1 | 那是 2026-11-18 的研究派工基线；产品已到 v2.2.11 |
+| `AGENTS.md`、`docs/scope.md`、`docs/coordination/command-board.md`、`docs/research-roadmap.md` | 「当前主线」= v2.0.1 | 那是 2026-11-18 的研究派工基线；产品已到 v2.3.3 |
 | `docs/tankrun-control-center.md` 第 296 行 | `sm plugins list` 应显示 `2.0.0` | 该节写于 v2.0 时代 |
 | `analysis/.../interfaces.md` 第 15 行 | `tankdirector_menu` 接 4 个原生 ConVar | 描述 v1.0.0 |
 

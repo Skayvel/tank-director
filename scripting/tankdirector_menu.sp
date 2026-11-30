@@ -236,6 +236,7 @@ public void OnPluginEnd()
     TR_RestoreScriptThink();
     TR_ClearLeadSpawnNavCache();
     TR_V23Rules_OnPluginEnd();
+    TR_BaitRockFlushAllDeferredKicksImmediate();
     TR_BaitRockReset();
     TR_Bait_OnPluginEnd();
     TR_Glow_OnPluginEnd();
@@ -261,6 +262,7 @@ public void OnMapStart()
     TR_PrecacheSpawnSound();
     TR_MarkExistingTanksSpawnSoundDone();
     TR_V23Rules_OnMapStart();
+    TR_BaitRockClearAllDeferredKicks();
     TR_BaitRockReset();
     TR_Bait_ResetAll();
     TR_Glow_ClearAll();
@@ -283,6 +285,7 @@ public void OnMapEnd()
     TR_StopTimers();
     TR_ClearLeadSpawnNavCache();
     TR_V23Rules_OnMapEnd();
+    TR_BaitRockClearAllDeferredKicks();
     TR_BaitRockReset();
     TR_Bait_ResetAll();
     TR_Glow_ClearAll();
@@ -382,6 +385,8 @@ public void OnClientPutInServer(int client)
     SDKHook(client, SDKHook_OnTakeDamage, TR_OnTakeDamage);
     SDKHook(client, SDKHook_OnTakeDamagePost, TR_OnTakeDamagePost);
     SDKHook(client, SDKHook_PostThinkPost, TR_PostThinkRockView);
+    TR_Bait_EnsureClientDamageHooks(client);
+    TR_V23Rules_OnClientPutInServer(client);
     TR_ClearRockMotion(client);
     TR_ClearSpawnSoundClient(client);
     if (!IsFakeClient(client))
@@ -398,9 +403,10 @@ public void OnClientPostAdminCheck(int client)
 public void OnClientDisconnect(int client)
 {
     HS_OnClientDisconnect(client);
+    TR_V23Rules_OnClientDisconnect(client);
     TR_ClearSpawnSoundSuppressUid(GetClientUserId(client));
     TR_Glow_OnClientGoneOrDead(client);
-    TR_BaitRockNewLife(client);
+    TR_BaitRockOnClientDisconnect(client);
     TR_Bait_ResetNativeTank(client);
     TR_ResetTank(client, "玩家断开连接");
     TR_ClearSpawnSoundClient(client);
@@ -411,6 +417,7 @@ public void OnClientDisconnect(int client)
 // ---------------------------------------------------------------- 周期扫描
 public Action Timer_Scan(Handle timer)
 {
+    TR_BaitRockPollDeferredKicks();
     if (!TR_FeatureEnabled())
     {
         return Plugin_Continue;
@@ -628,6 +635,7 @@ public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast
     event.GetString("weapon", weapon, sizeof(weapon));
     if (GetClientTeam(client) == 2)
     {
+        TR_BaitRockOnGameEventHit(client, attacker, weapon, "player_death");
         TR_Bait_OnSurvivorDeath(client, attacker, weapon);
     }
     TR_Glow_OnClientGoneOrDead(client);
@@ -643,7 +651,8 @@ public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast
     TR_LogEvent("Tank 死亡：#%d 投石 %d 次 拳击 %d 次 命中 %d 次", client,
         g_iTankReleaseCount[client], g_iTankSwingCount[client], g_iTankHitCount[client]);
     TR_ResetTank(client, "player_death");
-    if (IsFakeClient(client) && (TR_FastSlotReclaimActive() || (TR_ManagedCapacityActive() && !TC_ManagedMode())))
+    if (IsFakeClient(client) && !TR_BaitRockHasDeferredKick(userid)
+        && (TR_FastSlotReclaimActive() || (TR_ManagedCapacityActive() && !TC_ManagedMode())))
     {
         RequestFrame(TR_ReleaseDeadTankSlot, userid);
     }
@@ -655,6 +664,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     g_iPeakLiveAiTanks = 0;
     TR_ClearAllSpawnSounds();
     TR_ResetFrontCycle();
+    TR_BaitRockClearAllDeferredKicks();
     TR_BaitRockReset();
     TR_Bait_ResetAll();
     TR_Glow_ClearAll();
@@ -670,6 +680,7 @@ public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
     g_bRoundEnded = true;
     g_bFrontReplacement = false;
     TR_ClearAllSpawnSounds();
+    TR_BaitRockClearAllDeferredKicks();
     TR_BaitRockReset();
     TR_Bait_ResetAll();
     TR_Glow_ClearAll();
@@ -695,15 +706,21 @@ public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
 {
     int attacker = GetClientOfUserId(event.GetInt("attacker"));
-    if (attacker <= 0 || !TR_IsAiTank(attacker))
+    char weapon[64];
+    event.GetString("weapon", weapon, sizeof(weapon));
+    bool isTankRock = StrEqual(weapon, "tank_rock", false);
+    bool isLiveAiTank = (attacker > 0 && TR_IsAiTank(attacker));
+    bool isRetiredTankRock = isTankRock && (attacker == 0
+        || (attacker > 0 && attacker <= MaxClients && IsClientInGame(attacker)
+            && GetClientTeam(attacker) == 3 && GetEntProp(attacker, Prop_Send, "m_zombieClass") == 8));
+    if (!isLiveAiTank && !isRetiredTankRock)
     {
         return;
     }
     int victim = GetClientOfUserId(event.GetInt("userid"));
     int damage = event.GetInt("dmg_health");
-    char weapon[64];
-    event.GetString("weapon", weapon, sizeof(weapon));
-    TR_LogEvent("Tank 造成伤害：Tank#%d → #%d 伤害=%d 武器=%s", attacker, victim, damage, weapon);
+    TR_LogEvent("Tank 造成伤害：Tank#%d → #%d 伤害=%d 武器=%s%s",
+        attacker, victim, damage, weapon, isLiveAiTank ? "" : "（在飞遗留/补位原石）");
 }
 
 // ---------------------------------------------------------------- 聊天输入

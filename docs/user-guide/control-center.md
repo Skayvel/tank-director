@@ -1,4 +1,4 @@
-# Tank Run 控制中心 v2.2.11 · 用户指南
+# Tank Run 控制中心 v2.3.3 · 用户指南
 
 面向服主与管理员的完整使用说明。读完这一篇就能装、能配、能验。细节分散在相邻文档里，本文给出入口。
 
@@ -41,10 +41,12 @@
 ```
 addons/sourcemod/plugins/tankdirector_menu.smx
 addons/sourcemod/gamedata/tankrun_firstrock.txt
+addons/sourcemod/gamedata/tankrun_wipe.txt
+addons/sourcemod/gamedata/tankrun_rocktarget.txt
 ```
 
 解压到 `left4dead2` 目录，重启或 `sm plugins load tankdirector_menu`。
-`sm plugins list` 应显示 `Tank Run Control Center 2.2.11`。
+`sm plugins list` 应显示 `Tank Run Control Center 2.3.3`。
 
 三种方式（手动 / 插件平台 / 从源码编译）与校验哈希：[安装指南](../getting-started/install.md)。
 升级与回滚：[升级与回滚](../getting-started/upgrade-and-rollback.md)。
@@ -76,7 +78,7 @@ addons/sourcemod/gamedata/tankrun_firstrock.txt
 
 ### 4.3 首石（严格首石优先投石 · 方案 1b）
 
-v2.2.11 的行为：**出生即严锁拳击，引擎负责投石起手与弹道，插件负责近战保护、近距极速触发原版右键扔饼与真实离手确认。**
+当前版本的行为：**出生即严锁拳击，引擎负责投石起手与弹道，插件负责近战保护、近距极速触发原版右键扔饼与真实离手确认。**
 
 - **出生即严锁**：AI Tank 出生即激活首石保护，消除接敌扫描节流间隙漏出「落地拳」的可能。
 - **四层禁拳保护**：
@@ -118,10 +120,11 @@ v2.2.11 的行为：**出生即严锁拳击，引擎负责投石起手与弹道�
 
 ## 5. 菜单
 
-管理员聊天输入 `!tank`（或 `!tankmenu`），控制台 `sm_tank`。
+管理员聊天输入 `!tank`（或 `!tankmenu`，控制台 `sm_tank`）打开一号综合控制菜单，输入 `!tank2`（控制台 `sm_tank2`）打开并列二号规则控制菜单（覆盖死门模式、骗拳处死、近距骗饼处死、投石目标穿墙常亮描边、免友伤、取消涉水减速等规则开关，两个菜单顶部支持互相跳转）。
 
 ```
 Tank Run 综合控制中心
+ → 二号菜单：模式 / 处死 / 锁定（!tank2）
  1. Tank 生成与数量管理
  2. Tank 血量、速度与属性
  3. Tank 普通拳击控制
@@ -151,11 +154,12 @@ Tank Run 综合控制中心
 
 | 命令 | 权限 | 用途 |
 |---|---|---|
-| `sm_tank` / `sm_tankmenu` | 管理员（只读模式放宽） | 打开菜单 |
+| `sm_tank` / `sm_tankmenu` | 管理员（只读模式放宽） | 打开一号主菜单 |
+| `sm_tank2` | 管理员（只读模式放宽） | 打开二号规则控制菜单 |
 | `sm_tank_status` | 一般管理员 | 完整状态 |
 | `sm_tank_diag` | 一般管理员 | 重探依赖 + 状态 + 写日志 |
 | `sm_tank_dump` | 一般管理员 | 导出诊断文件 |
-| `sm_tank_params` | 一般管理员 | 列出 81 项参数与当前值 |
+| `sm_tank_params` | 一般管理员 | 列出 92 项参数与当前值 |
 | `sm_tank_spawn [native\|band\|aim\|script\|near]` | 配置管理员 | 手动生成 |
 | `sm_tank_clear` | 配置管理员 | 清理全部 AI Tank |
 | `sm_tank_kill <编号\|oldest\|newest>` | 配置管理员 | 处死指定 Tank |
@@ -205,7 +209,7 @@ Tank Run 综合控制中心
 | `tankrun_target_hysteresis` | `200` | 最近/最远策略切换距离滞回 |
 | `tankrun_default_expert` | `1` | 进图默认专家 |
 
-完整 81 项：[参数参考](../reference/api/convars.md)。
+完整 92 项：[参数参考](../reference/api/convars.md)。
 
 ---
 
@@ -261,7 +265,7 @@ Tick 采样怎么读：[诊断](diagnostics.md)。
 
 ## 11. 已知问题与诚实边界
 
-1. **尚未达到全场景验证。** 核心首石方案 1b 与极速扔饼基线（`v2.2.10`）已在 Steam 本地单人 `c1m2_streets` 完成 145 只 AI Tank 实测，但 `v2.2.11` 远距拍障过滤以及多人专用服、其余地图、复杂策略组合仍**待实测**。
+1. **尚未达到全场景验证。** `v2.3.3` 已完成隔离专服自动化矩阵与本地实机近距骗石、死门、描边回归验证，但多人专用服满载、其余地图与复杂策略组合仍需持续实服验证；专家难度下原版特感（`class 1..6`）存在引擎硬编码倒地分支边界。
 2. **遮挡刷点在真实地图上的分布未验证。**
 3. **首石受引擎原生规则约束。** Easy/Normal 难度开局 10 秒存在原生禁投门；已抬手起手但离手前遭硬直打断时会按方案 1b 解锁近战防木桩。
 4. **满员轮换在槽位耗尽时的失败路径未实测。**
@@ -273,7 +277,7 @@ Tick 采样怎么读：[诊断](diagnostics.md)。
 
 ## 12. 变更历史
 
-v2.2.11 的关键变化：整合 PR #1 分阶段拳种/距离与四类投石动作/视角控制；升级首石方案 1b（出生即严锁、默认禁时间超时、硬直区分解锁、拍车/障碍物独立开关、近距极速原版扔饼与远距拍障过滤）；新增砸地拳保护、锁视角保留 Pitch 抬角、抬手后延迟采样、死亡槽位次帧回收、自伤豁免、目标跳倒地/滞回与 4 项 `tank_stuck_failsafe` 原生参数。
+v2.3.3 的关键变化：新增二号规则控制菜单（`!tank2`）与全菜单/状态 UTF-8 字节预算治理；新增近距骗石（`0..64u`）脱离 `ProximityThink` 捕获球连续 `3 ticks` 极速处死、四通道命中免死与延迟快踢保在飞原石完整伤害；新增骗拳处死与 5 路真实对人命中免死；新增投石目标真实 Tank 本体穿墙常亮描边（仅目标本人可见）；新增死门模式（倒地即死与 `<40 HP` 濒死黑白视野/心跳门控）、取消队友伤害（含油桶火焰调用栈归因）与取消水中减速；内嵌真人席位自动补 Bot、私聊 10 秒挂机清位、跳过开场动画、合作团灭快进与 Tank 刷新提示音 `Scavenge.point_scored`。
 完整演进与每版验证状态：[版本表](../reference/versions.md)。
 
 原始逐版本技术记录（含具体日志行号与诊断样本）仍保留在 `docs/tankrun-control-center.md`，它是变更记录而不是使用手册。

@@ -6,7 +6,7 @@
 //      严格实体实例级归因（按 EntRef 绑定）+ 精确 C++ 同步引爆调用栈限定（Pre 压栈 / Post 立即弹栈），
 //      彻底移除跨实体时间窗口（1 tick）与距离（32u）猜测逻辑，绝不吞掉邻近独立无主地图火。
 //   2. 取消水中减速（tankrun_no_water_slowdown，默认 1，仅 Tank Run 合作，原版 WaterSlowsMovement）
-//   3. 死门模式（tankrun_deaths_door，默认 0，热切换倒地即死 + 双端校验 + 失败回滚）
+//   3. 死门模式（tankrun_deaths_door，默认 0，站立倒地即死同步栈限定拦截 + <40HP 黑白与心跳精确门控 + 无损还原）
 
 #if defined _tankrun_v23_rules_included
  #endinput
@@ -47,17 +47,48 @@ bool  g_bWaterOrigHasDO;
 int   g_iWaterOrigDO = 1;
 char  g_sWaterStatus[128] = "尚未应用";
 
-// ---------------------------------------------------------------- 死门模式状态
-bool  g_bDeathsDoorActive;
-bool  g_bDeathsDoorSyncing;
-bool  g_bDeathsDoorHasOrigCvar;
-int   g_iDeathsDoorOrigCvar = 2;
-bool  g_bDeathsDoorHasOrigScript;
-bool  g_bDeathsDoorOrigHasSO;
-int   g_iDeathsDoorOrigSO = 2;
-bool  g_bDeathsDoorOrigHasDO;
-int   g_iDeathsDoorOrigDO = 2;
-char  g_sDeathsDoorLastResult[160] = "默认关闭";
+// ---------------------------------------------------------------- 死门模式状态（同步受伤栈 + 40 血黑白/音效门控）
+#define TR_DD_BW_THRESHOLD_HP     40
+#define TR_DD_DAMAGE_STACK_MAX    16
+#define TR_DD_HEARTBEAT_SNDLEVEL  90
+#define TR_DD_HEARTBEAT_VOLUME    0.7
+#define TR_DD_SOUND_HEARTBEAT_CAP "player/HeartbeatLoop.wav"
+#define TR_DD_SOUND_HEARTBEAT_LOW "player/heartbeatloop.wav"
+#define TR_DD_SOUND_ENTRY_HB      "Player.Heartbeat"
+
+bool   g_bDeathsDoorActive;
+bool   g_bDeathsDoorSyncing;
+bool   g_bDeathsDoorHasOrigCvar;
+int    g_iDeathsDoorOrigCvar = 2;
+bool   g_bDeathsDoorHasOrigScript;
+bool   g_bDeathsDoorOrigHasSO;
+int    g_iDeathsDoorOrigSO = 2;
+bool   g_bDeathsDoorOrigHasDO;
+int    g_iDeathsDoorOrigDO = 2;
+char   g_sDeathsDoorLastResult[160] = "默认关闭";
+
+int    g_iDDDamageStackDepth;
+int    g_iDDDamageStackTick;
+int    g_iDDDamageStackVictim[TR_DD_DAMAGE_STACK_MAX];
+bool   g_bDDTransientCvarActive;
+int    g_iDDTransientSavedCvar = 2;
+bool   g_bDDInTakeOver;
+int    g_iDDTakeOverDepth;
+int    g_iDDTakeOverTick;
+
+int    g_iDDHookedUserId[MAXPLAYERS + 1];
+bool   g_bDDHeartbeatPlaying[MAXPLAYERS + 1];
+bool   g_bDDHeartbeatPrecached;
+bool   g_bDDSoundHookInstalled;
+DynamicDetour g_hDDGetScriptValueIntDetour;
+bool   g_bDDGetScriptValueDetourReady;
+Handle g_hDeathsDoorTickTimer;
+ConVar g_cvDDPillsDecayRate;
+
+int    g_iStatDDHeartbeatStarts;
+int    g_iStatDDHeartbeatStops;
+int    g_iStatDDHeartbeatBlocked;
+int    g_iStatDDHeartbeatAllowed;
 
 // ---------------------------------------------------------------- 基础作用域
 bool TR_IsTankRunCoop()
@@ -968,34 +999,1000 @@ bool TR_DeathsDoor_WriteScriptState(bool setSO, int valSO, bool setDO, int valDO
     return TR_RunVScript(code, res, sizeof(res)) && StrEqual(res, "DOK");
 }
 
-bool TR_DeathsDoor_HasDirectorTable(bool &hasSessionTable, bool &hasDirectorTable)
+int TR_DeathsDoor_GetNormalMaxIncap()
 {
-    hasSessionTable = false;
-    hasDirectorTable = false;
+    ConVar cvIncap = FindConVar("survivor_max_incapacitated_count");
+    if (cvIncap != null && cvIncap.IntValue > 0)
+    {
+        return cvIncap.IntValue;
+    }
+    return (g_bDeathsDoorHasOrigCvar && g_iDeathsDoorOrigCvar > 0) ? g_iDeathsDoorOrigCvar : 2;
+}
+
+void TR_DeathsDoor_EnsureHeartbeatPrecached()
+{
     if (!TR_IsMapRunning())
     {
-        return false;
+        return;
     }
-    char code[384], res[32];
-    Format(code, sizeof(code),
-        "local r = getroottable(); Convars.SetValue(\"%s\", format(\"T|%%d|%%d\", (\"SessionOptions\" in r) ? 1 : 0, (\"DirectorOptions\" in r) ? 1 : 0));",
-        TR_BRIDGE);
-    if (!TR_RunVScript(code, res, sizeof(res)))
+    if (!g_bDDHeartbeatPrecached)
+    {
+        PrecacheSound(TR_DD_SOUND_HEARTBEAT_CAP, true);
+        g_bDDHeartbeatPrecached = true;
+    }
+}
+
+bool TR_DeathsDoor_IsHumanOrPlayerEntity(int client)
+{
+    if (client < 1 || client > MaxClients || !IsClientInGame(client))
     {
         return false;
     }
-    char parts[3][8];
-    if (ExplodeString(res, "|", parts, sizeof(parts), sizeof(parts[])) != 3 || !StrEqual(parts[0], "T"))
+    if (!IsFakeClient(client))
+    {
+        return true;
+    }
+    char netCls[32];
+    if (!GetEntityNetClass(client, netCls, sizeof(netCls)))
     {
         return false;
     }
-    hasSessionTable = StringToInt(parts[1]) != 0;
-    hasDirectorTable = StringToInt(parts[2]) != 0;
+    return StrEqual(netCls, "CTerrorPlayer", false);
+}
+
+bool TR_DeathsDoor_IsStandingAliveSurvivor(int client)
+{
+    if (client < 1 || client > MaxClients || !IsClientInGame(client))
+    {
+        return false;
+    }
+    if (GetClientTeam(client) != 2 || !IsPlayerAlive(client))
+    {
+        return false;
+    }
+    if (GetEntProp(client, Prop_Send, "m_isIncapacitated") != 0
+        || GetEntProp(client, Prop_Send, "m_isHangingFromLedge") != 0)
+    {
+        return false;
+    }
     return true;
 }
 
-// 切换或还原死门模式（仅改倒地次数规则为 0；绝不改 mp_gamemode、不重启、不加补给、不追杀已倒地玩家）。
-// 必须确认 ConVar 和 SessionOptions/DirectorOptions 实际生效；若失败则回滚到切换前状态并返回 false。
+// 与 client.dll C_TerrorPlayer::GetTotalHealth (0x10252360) 逐指令对齐：
+// RoundToFloor(float(max(0, m_iHealth)) + max(0.0, m_healthBuffer - max(0.0, curtime - m_healthBufferTime) * pain_pills_decay_rate))
+int TR_DeathsDoor_GetEffectiveHealth(int client)
+{
+    int permHealth = GetClientHealth(client);
+    if (permHealth < 0)
+    {
+        permHealth = 0;
+    }
+
+    float buffer = GetEntPropFloat(client, Prop_Send, "m_healthBuffer");
+    float tempHealth = 0.0;
+    if (buffer > 0.0)
+    {
+        float bufferTime = GetEntPropFloat(client, Prop_Send, "m_healthBufferTime");
+        float elapsed = GetGameTime() - bufferTime;
+        if (elapsed < 0.0)
+        {
+            elapsed = 0.0;
+        }
+        if (g_cvDDPillsDecayRate == null)
+        {
+            g_cvDDPillsDecayRate = FindConVar("pain_pills_decay_rate");
+        }
+        float decayRate = (g_cvDDPillsDecayRate != null) ? g_cvDDPillsDecayRate.FloatValue : 0.27;
+        tempHealth = buffer - (elapsed * decayRate);
+        if (tempHealth < 0.0)
+        {
+            tempHealth = 0.0;
+        }
+    }
+
+    return RoundToFloor(float(permHealth) + tempHealth);
+}
+
+bool TR_DeathsDoor_ShouldHaveThirdStrike(int client)
+{
+    return TR_DeathsDoor_IsStandingAliveSurvivor(client)
+        && (TR_DeathsDoor_GetEffectiveHealth(client) < TR_DD_BW_THRESHOLD_HP);
+}
+
+void TR_DeathsDoor_Debug(const char[] fmt, any ...)
+{
+    if (g_cvDebug == null || !g_cvDebug.BoolValue)
+    {
+        return;
+    }
+    char buf[512];
+    VFormat(buf, sizeof(buf), fmt, 2);
+    TR_Log("[DD] %s", buf);
+}
+
+void TR_DeathsDoor_StartHeartbeat(int client)
+{
+    if (!TR_DeathsDoor_IsHumanOrPlayerEntity(client))
+    {
+        return;
+    }
+    if (g_bDDHeartbeatPlaying[client])
+    {
+        return;
+    }
+    TR_DeathsDoor_EnsureHeartbeatPrecached();
+    g_bDDHeartbeatPlaying[client] = true;
+    g_iStatDDHeartbeatStarts++;
+    EmitSoundToClient(client, TR_DD_SOUND_HEARTBEAT_CAP, client, SNDCHAN_STATIC,
+        TR_DD_HEARTBEAT_SNDLEVEL, SND_NOFLAGS, TR_DD_HEARTBEAT_VOLUME, SNDPITCH_NORMAL);
+    TR_DeathsDoor_Debug("死门心跳启动：client=#%d starts=%d", client, g_iStatDDHeartbeatStarts);
+}
+
+void TR_DeathsDoor_StopHeartbeat(int client, bool forceSend = false)
+{
+    if (client < 1 || client > MaxClients)
+    {
+        return;
+    }
+    if (!IsClientInGame(client))
+    {
+        g_bDDHeartbeatPlaying[client] = false;
+        return;
+    }
+    bool wasPlaying = g_bDDHeartbeatPlaying[client];
+    g_bDDHeartbeatPlaying[client] = false;
+    if (!TR_DeathsDoor_IsHumanOrPlayerEntity(client))
+    {
+        return;
+    }
+    if (!wasPlaying && !forceSend)
+    {
+        return;
+    }
+    g_iStatDDHeartbeatStops++;
+    StopSound(client, SNDCHAN_STATIC, TR_DD_SOUND_HEARTBEAT_CAP);
+    StopSound(client, SNDCHAN_STATIC, TR_DD_SOUND_HEARTBEAT_LOW);
+    TR_DeathsDoor_Debug("死门心跳停止：client=#%d force=%d stops=%d", client, forceSend ? 1 : 0, g_iStatDDHeartbeatStops);
+}
+
+void TR_DeathsDoor_SyncClient(int client, bool forceStopWhenClear = false)
+{
+    if (client < 1 || client > MaxClients)
+    {
+        return;
+    }
+    if (!IsClientInGame(client))
+    {
+        g_bDDHeartbeatPlaying[client] = false;
+        return;
+    }
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+
+    if (!TR_DeathsDoor_IsStandingAliveSurvivor(client))
+    {
+        if (GetClientTeam(client) == 2 && HasEntProp(client, Prop_Send, "m_bIsOnThirdStrike")
+            && GetEntProp(client, Prop_Send, "m_bIsOnThirdStrike") != 0)
+        {
+            SetEntProp(client, Prop_Send, "m_bIsOnThirdStrike", 0);
+        }
+        TR_DeathsDoor_StopHeartbeat(client, forceStopWhenClear);
+        return;
+    }
+
+    int effHp = TR_DeathsDoor_GetEffectiveHealth(client);
+    bool wantBW = (effHp < TR_DD_BW_THRESHOLD_HP);
+    bool curBW = (GetEntProp(client, Prop_Send, "m_bIsOnThirdStrike") != 0);
+    if (curBW != wantBW)
+    {
+        SetEntProp(client, Prop_Send, "m_bIsOnThirdStrike", wantBW ? 1 : 0);
+        TR_DeathsDoor_Debug("死门黑白门控切换：client=#%d effHp=%d thirdStrike=%d->%d reviveCount=%d goingToDie=%d",
+            client, effHp, curBW ? 1 : 0, wantBW ? 1 : 0,
+            GetEntProp(client, Prop_Send, "m_currentReviveCount"),
+            GetEntProp(client, Prop_Send, "m_isGoingToDie"));
+    }
+
+    if (wantBW)
+    {
+        TR_DeathsDoor_StartHeartbeat(client);
+    }
+    else
+    {
+        TR_DeathsDoor_StopHeartbeat(client, forceStopWhenClear);
+    }
+}
+
+void TR_DeathsDoor_SyncAllClients(bool forceStopWhenClear = false, bool resetPlayingBeforeSync = false)
+{
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        if (resetPlayingBeforeSync)
+        {
+            g_bDDHeartbeatPlaying[i] = false;
+        }
+        if (IsClientInGame(i))
+        {
+            TR_DeathsDoor_SyncClient(i, forceStopWhenClear);
+        }
+        else
+        {
+            g_bDDHeartbeatPlaying[i] = false;
+        }
+    }
+}
+
+void TR_DeathsDoor_RestoreAllClients(int normalMaxIncap)
+{
+    int threshold = normalMaxIncap > 0 ? normalMaxIncap : 2;
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        if (!IsClientInGame(i))
+        {
+            g_bDDHeartbeatPlaying[i] = false;
+            continue;
+        }
+        if (GetClientTeam(i) != 2)
+        {
+            TR_DeathsDoor_StopHeartbeat(i, true);
+            continue;
+        }
+
+        bool incap = GetEntProp(i, Prop_Send, "m_isIncapacitated") != 0;
+        bool ledge = GetEntProp(i, Prop_Send, "m_isHangingFromLedge") != 0;
+        int reviveCount = GetEntProp(i, Prop_Send, "m_currentReviveCount");
+        bool nativeBW = (IsPlayerAlive(i) && !incap && !ledge && reviveCount >= threshold);
+
+        SetEntProp(i, Prop_Send, "m_bIsOnThirdStrike", nativeBW ? 1 : 0);
+        if (nativeBW)
+        {
+            g_bDDHeartbeatPlaying[i] = false;
+            TR_DeathsDoor_StartHeartbeat(i);
+        }
+        else
+        {
+            TR_DeathsDoor_StopHeartbeat(i, true);
+        }
+        TR_DeathsDoor_Debug("死门关闭还原客户端：client=#%d reviveCount=%d/%d nativeBW=%d",
+            i, reviveCount, threshold, nativeBW ? 1 : 0);
+    }
+}
+
+public void TR_DeathsDoor_FrameSyncUserId(int userid)
+{
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+    int client = GetClientOfUserId(userid);
+    if (client > 0 && client <= MaxClients && IsClientInGame(client))
+    {
+        TR_DeathsDoor_SyncClient(client, true);
+    }
+}
+
+void TR_DeathsDoor_SyncClientWithRestartGuard(int client)
+{
+    if (client < 1 || client > MaxClients || !IsClientInGame(client))
+    {
+        return;
+    }
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+    g_bDDHeartbeatPlaying[client] = false;
+    TR_DeathsDoor_SyncClient(client, true);
+    int uid = GetClientUserId(client);
+    if (uid > 0)
+    {
+        RequestFrame(TR_DeathsDoor_FrameSyncUserId, uid);
+    }
+}
+
+// ---------------------------------------------------------------- 死门周期巡检定时器（0.1s 捕获虚血自然衰减）
+void TR_DeathsDoor_StopTickTimer()
+{
+    if (g_hDeathsDoorTickTimer != null)
+    {
+        delete g_hDeathsDoorTickTimer;
+        g_hDeathsDoorTickTimer = null;
+    }
+}
+
+public Action TR_DeathsDoor_TimerTick(Handle timer)
+{
+    if (timer != g_hDeathsDoorTickTimer)
+    {
+        return Plugin_Stop;
+    }
+    if (!g_bV23MapStarted || !TR_IsMapRunning() || !g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        g_hDeathsDoorTickTimer = null;
+        return Plugin_Stop;
+    }
+    TR_DeathsDoor_SyncAllClients(false, false);
+    return Plugin_Continue;
+}
+
+void TR_DeathsDoor_EnsureTickTimer()
+{
+    if (!g_bDeathsDoorActive || !TR_IsMapRunning())
+    {
+        TR_DeathsDoor_StopTickTimer();
+        return;
+    }
+    if (g_hDeathsDoorTickTimer == null)
+    {
+        g_hDeathsDoorTickTimer = CreateTimer(0.1, TR_DeathsDoor_TimerTick, 0, TIMER_REPEAT);
+    }
+}
+
+// ---------------------------------------------------------------- 死门同步受伤栈与降级兜底
+void TR_DeathsDoor_AcquireTransientZeroCvar()
+{
+    ConVar cvIncap = FindConVar("survivor_max_incapacitated_count");
+    if (cvIncap == null)
+    {
+        return;
+    }
+    if (!g_bDDTransientCvarActive)
+    {
+        int cur = cvIncap.IntValue;
+        g_iDDTransientSavedCvar = (cur > 0) ? cur : ((g_bDeathsDoorHasOrigCvar && g_iDeathsDoorOrigCvar > 0) ? g_iDeathsDoorOrigCvar : 2);
+        g_bDDTransientCvarActive = true;
+    }
+    if (cvIncap.IntValue != 0)
+    {
+        cvIncap.SetInt(0);
+    }
+}
+
+void TR_DeathsDoor_RestoreTransientCvar()
+{
+    if (!g_bDDTransientCvarActive)
+    {
+        return;
+    }
+    g_bDDTransientCvarActive = false;
+    ConVar cvIncap = FindConVar("survivor_max_incapacitated_count");
+    if (cvIncap != null && cvIncap.IntValue == 0)
+    {
+        cvIncap.SetInt(g_iDDTransientSavedCvar > 0 ? g_iDDTransientSavedCvar : 2);
+    }
+}
+
+void TR_DeathsDoor_ResetDamageStack()
+{
+    g_iDDDamageStackDepth = 0;
+    g_iDDDamageStackTick = 0;
+    for (int i = 0; i < TR_DD_DAMAGE_STACK_MAX; i++)
+    {
+        g_iDDDamageStackVictim[i] = 0;
+    }
+    TR_DeathsDoor_RestoreTransientCvar();
+}
+
+void TR_DeathsDoor_PopDamageStackForVictim(int victim)
+{
+    if (g_iDDDamageStackDepth <= 0)
+    {
+        return;
+    }
+    int nowTick = GetGameTickCount();
+    if (g_iDDDamageStackTick != nowTick)
+    {
+        TR_DeathsDoor_ResetDamageStack();
+        return;
+    }
+
+    int topIdx = g_iDDDamageStackDepth - 1;
+    if (g_iDDDamageStackVictim[topIdx] == victim)
+    {
+        g_iDDDamageStackDepth--;
+        g_iDDDamageStackVictim[topIdx] = 0;
+    }
+    else
+    {
+        for (int i = topIdx; i >= 0; i--)
+        {
+            if (g_iDDDamageStackVictim[i] == victim)
+            {
+                for (int j = i; j < g_iDDDamageStackDepth - 1; j++)
+                {
+                    g_iDDDamageStackVictim[j] = g_iDDDamageStackVictim[j + 1];
+                }
+                g_iDDDamageStackDepth--;
+                g_iDDDamageStackVictim[g_iDDDamageStackDepth] = 0;
+                break;
+            }
+        }
+    }
+
+    if (g_iDDDamageStackDepth <= 0)
+    {
+        g_iDDDamageStackDepth = 0;
+        TR_DeathsDoor_RestoreTransientCvar();
+    }
+}
+
+bool TR_DeathsDoor_IsTakeOverGuardActive()
+{
+    if (g_bDDInTakeOver)
+    {
+        return true;
+    }
+    if (g_iDDTakeOverDepth > 0)
+    {
+        if (g_iDDTakeOverTick == GetGameTickCount())
+        {
+            return true;
+        }
+        g_iDDTakeOverDepth = 0;
+    }
+    return false;
+}
+
+bool TR_DeathsDoor_ShouldInterceptIncapCount()
+{
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return false;
+    }
+    if (TR_DeathsDoor_IsTakeOverGuardActive())
+    {
+        return false;
+    }
+    int nowTick = GetGameTickCount();
+    if (g_iDDDamageStackDepth <= 0 || g_iDDDamageStackTick != nowTick)
+    {
+        if (g_iDDDamageStackDepth > 0 && g_iDDDamageStackTick != nowTick)
+        {
+            TR_DeathsDoor_ResetDamageStack();
+        }
+        return false;
+    }
+
+    int topVictim = g_iDDDamageStackVictim[g_iDDDamageStackDepth - 1];
+    if (topVictim < 1 || topVictim > MaxClients || !IsClientInGame(topVictim))
+    {
+        return false;
+    }
+    if (GetClientTeam(topVictim) != 2 || GetEntProp(topVictim, Prop_Send, "m_lifeState") != 0)
+    {
+        return false;
+    }
+    if (GetEntProp(topVictim, Prop_Send, "m_isIncapacitated") != 0
+        || GetEntProp(topVictim, Prop_Send, "m_isHangingFromLedge") != 0)
+    {
+        return false;
+    }
+    return true;
+}
+
+public MRESReturn TR_DeathsDoor_DetourGetScriptValueIntPre(DHookReturn hReturn, DHookParam hParams)
+{
+    if (!g_bV23MapStarted || !TR_DeathsDoor_ShouldInterceptIncapCount())
+    {
+        return MRES_Ignored;
+    }
+    char key[64];
+    hParams.GetString(1, key, sizeof(key));
+    if (StrEqual(key, "SurvivorMaxIncapacitatedCount", false))
+    {
+        TR_DeathsDoor_Debug("死门即死前置拦截命中：stackDepth=%d topVictim=#%d",
+            g_iDDDamageStackDepth, g_iDDDamageStackVictim[g_iDDDamageStackDepth - 1]);
+        hReturn.Value = 0;
+        return MRES_Supercede;
+    }
+    return MRES_Ignored;
+}
+
+void TR_DeathsDoor_UninstallScriptValueDetour()
+{
+    if (g_hDDGetScriptValueIntDetour != null)
+    {
+        if (g_bDDGetScriptValueDetourReady)
+        {
+            g_hDDGetScriptValueIntDetour.Disable(Hook_Pre, TR_DeathsDoor_DetourGetScriptValueIntPre);
+        }
+        delete g_hDDGetScriptValueIntDetour;
+        g_hDDGetScriptValueIntDetour = null;
+    }
+    g_bDDGetScriptValueDetourReady = false;
+}
+
+void TR_DeathsDoor_InstallScriptValueDetour()
+{
+    if (g_bDDGetScriptValueDetourReady)
+    {
+        return;
+    }
+    if (GetFeatureStatus(FeatureType_Native, "DynamicDetour.FromConf") != FeatureStatus_Available)
+    {
+        return;
+    }
+    char gdPath[PLATFORM_MAX_PATH];
+    BuildPath(Path_SM, gdPath, sizeof(gdPath), "gamedata/left4dhooks.l4d2.txt");
+    if (!FileExists(gdPath))
+    {
+        return;
+    }
+    GameData gd = LoadGameConfigFile("left4dhooks.l4d2");
+    if (gd == null)
+    {
+        return;
+    }
+    g_hDDGetScriptValueIntDetour = DynamicDetour.FromConf(gd, "L4DD::CDirector::GetScriptValueInt");
+    delete gd;
+    if (g_hDDGetScriptValueIntDetour == null)
+    {
+        return;
+    }
+    if (g_hDDGetScriptValueIntDetour.Enable(Hook_Pre, TR_DeathsDoor_DetourGetScriptValueIntPre))
+    {
+        g_bDDGetScriptValueDetourReady = true;
+        TR_Log("死门即死前置拦截已启用：CDirector::GetScriptValueInt Hook_Pre 就绪");
+    }
+    else
+    {
+        delete g_hDDGetScriptValueIntDetour;
+        g_hDDGetScriptValueIntDetour = null;
+    }
+}
+
+void TR_DeathsDoor_PushDamageStackForVictim(int victim)
+{
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+
+    int nowTick = GetGameTickCount();
+    if (g_iDDDamageStackDepth > 0 && g_iDDDamageStackTick != nowTick)
+    {
+        TR_DeathsDoor_ResetDamageStack();
+    }
+
+    if (!TR_DeathsDoor_IsStandingAliveSurvivor(victim))
+    {
+        return;
+    }
+
+    // 幂等保护：同一受击者在同一调用层（OnTakeDamage Pre -> OnTakeDamageAlive Pre）不重复压栈
+    if (g_iDDDamageStackDepth > 0
+        && g_iDDDamageStackTick == nowTick
+        && g_iDDDamageStackVictim[g_iDDDamageStackDepth - 1] == victim)
+    {
+        return;
+    }
+
+    if (g_iDDDamageStackDepth < TR_DD_DAMAGE_STACK_MAX)
+    {
+        g_iDDDamageStackVictim[g_iDDDamageStackDepth] = victim;
+        g_iDDDamageStackDepth++;
+        g_iDDDamageStackTick = nowTick;
+        // 同步瞬时置 0（survivor_max_incapacitated_count 仅含 FCVAR_CHEAT，无 FCVAR_REPLICATED/NOTIFY，零网络广播），
+        // 并在同一 C++ 调用栈退出 TakeDamage 时立即恢复原值 2，消除 server.dll 内联 GetScriptValue 漏检风险。
+        TR_DeathsDoor_AcquireTransientZeroCvar();
+    }
+}
+
+public Action TR_DeathsDoor_OnTakeDamagePre(int victim, int &attacker, int &inflictor, float &damage, int &damagetype)
+{
+    #pragma unused attacker, inflictor, damage, damagetype
+    TR_DeathsDoor_PushDamageStackForVictim(victim);
+    return Plugin_Continue;
+}
+
+public Action TR_DeathsDoor_OnTakeDamageAlivePre(int victim, int &attacker, int &inflictor, float &damage, int &damagetype)
+{
+    #pragma unused attacker, inflictor, damage, damagetype
+    TR_DeathsDoor_PushDamageStackForVictim(victim);
+    return Plugin_Continue;
+}
+
+public void TR_DeathsDoor_OnTakeDamageAlivePost(int victim, int attacker, int inflictor, float damage, int damagetype)
+{
+    #pragma unused attacker, inflictor, damage, damagetype
+    TR_DeathsDoor_PopDamageStackForVictim(victim);
+    if (g_bDeathsDoorActive && TR_DeathsDoorShouldBeActive())
+    {
+        TR_DeathsDoor_SyncClient(victim, false);
+    }
+}
+
+// 防泄露兜底：若其他插件在 OnTakeDamageAlive Pre 返回 Plugin_Handled/Plugin_Stop，
+// SDKHooks 不会调用 OnTakeDamageAlivePost，但外层 OnTakeDamagePost 仍会同步触发弹出栈顶。
+public void TR_DeathsDoor_OnTakeDamagePostFallback(int victim, int attacker, int inflictor, float damage, int damagetype)
+{
+    #pragma unused attacker, inflictor, damage, damagetype
+    if (g_iDDDamageStackDepth > 0)
+    {
+        TR_DeathsDoor_PopDamageStackForVictim(victim);
+    }
+    if (g_bDeathsDoorActive && TR_DeathsDoorShouldBeActive()
+        && victim >= 1 && victim <= MaxClients && IsClientInGame(victim) && GetClientTeam(victim) == 2)
+    {
+        TR_DeathsDoor_SyncClient(victim, false);
+    }
+}
+
+void TR_DeathsDoor_HookClient(int client)
+{
+    if (client < 1 || client > MaxClients || !IsClientInGame(client))
+    {
+        return;
+    }
+    int uid = GetClientUserId(client);
+    if (uid <= 0 || g_iDDHookedUserId[client] == uid)
+    {
+        return;
+    }
+    if (g_iDDHookedUserId[client] != 0)
+    {
+        SDKUnhook(client, SDKHook_OnTakeDamage, TR_DeathsDoor_OnTakeDamagePre);
+        SDKUnhook(client, SDKHook_OnTakeDamageAlive, TR_DeathsDoor_OnTakeDamageAlivePre);
+        SDKUnhook(client, SDKHook_OnTakeDamageAlivePost, TR_DeathsDoor_OnTakeDamageAlivePost);
+        SDKUnhook(client, SDKHook_OnTakeDamagePost, TR_DeathsDoor_OnTakeDamagePostFallback);
+    }
+    SDKHook(client, SDKHook_OnTakeDamage, TR_DeathsDoor_OnTakeDamagePre);
+    SDKHook(client, SDKHook_OnTakeDamageAlive, TR_DeathsDoor_OnTakeDamageAlivePre);
+    SDKHook(client, SDKHook_OnTakeDamageAlivePost, TR_DeathsDoor_OnTakeDamageAlivePost);
+    SDKHook(client, SDKHook_OnTakeDamagePost, TR_DeathsDoor_OnTakeDamagePostFallback);
+    g_iDDHookedUserId[client] = uid;
+}
+
+void TR_DeathsDoor_UnhookClient(int client)
+{
+    if (client < 1 || client > MaxClients)
+    {
+        return;
+    }
+    if (g_iDDHookedUserId[client] != 0)
+    {
+        if (IsClientConnected(client))
+        {
+            SDKUnhook(client, SDKHook_OnTakeDamage, TR_DeathsDoor_OnTakeDamagePre);
+            SDKUnhook(client, SDKHook_OnTakeDamageAlive, TR_DeathsDoor_OnTakeDamageAlivePre);
+            SDKUnhook(client, SDKHook_OnTakeDamageAlivePost, TR_DeathsDoor_OnTakeDamageAlivePost);
+            SDKUnhook(client, SDKHook_OnTakeDamagePost, TR_DeathsDoor_OnTakeDamagePostFallback);
+        }
+        g_iDDHookedUserId[client] = 0;
+    }
+    g_bDDHeartbeatPlaying[client] = false;
+}
+
+void TR_DeathsDoor_HookAllClients()
+{
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        if (IsClientInGame(i))
+        {
+            TR_DeathsDoor_HookClient(i);
+        }
+        else
+        {
+            g_iDDHookedUserId[i] = 0;
+            g_bDDHeartbeatPlaying[i] = false;
+        }
+    }
+}
+
+void TR_DeathsDoor_UnhookAllClients()
+{
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        TR_DeathsDoor_UnhookClient(i);
+    }
+}
+
+// ---------------------------------------------------------------- 引擎音效钩子（NormalSoundHook）
+public Action TR_DeathsDoor_OnNormalSound(int clients[MAXPLAYERS], int &numClients, char sample[PLATFORM_MAX_PATH],
+    int &entity, int &channel, float &volume, int &level, int &pitch, int &flags,
+    char soundEntry[PLATFORM_MAX_PATH], int &seed)
+{
+    #pragma unused channel, volume, level, pitch, seed
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return Plugin_Continue;
+    }
+
+    bool isHeartbeat = (StrContains(sample, "heartbeatloop.wav", false) != -1)
+        || StrEqual(soundEntry, TR_DD_SOUND_ENTRY_HB, false);
+    if (!isHeartbeat)
+    {
+        return Plugin_Continue;
+    }
+
+    // 停音指令永远放行，确保 StopSound 不会被反向拦截
+    if ((flags & (SND_STOP | SND_STOPLOOPING)) != 0)
+    {
+        if (entity >= 1 && entity <= MaxClients)
+        {
+            g_bDDHeartbeatPlaying[entity] = false;
+        }
+        for (int i = 0; i < numClients; i++)
+        {
+            int c = clients[i];
+            if (c >= 1 && c <= MaxClients)
+            {
+                g_bDDHeartbeatPlaying[c] = false;
+            }
+        }
+        return Plugin_Continue;
+    }
+
+    if (entity >= 1 && entity <= MaxClients && !TR_DeathsDoor_ShouldHaveThirdStrike(entity))
+    {
+        g_bDDHeartbeatPlaying[entity] = false;
+        g_iStatDDHeartbeatBlocked++;
+        TR_DeathsDoor_Debug("死门拦截越权心跳音效（entity）：entity=#%d sample=%s entry=%s blocked=%d",
+            entity, sample, soundEntry, g_iStatDDHeartbeatBlocked);
+        return Plugin_Stop;
+    }
+
+    int origCount = numClients;
+    int writeIdx = 0;
+    for (int i = 0; i < origCount; i++)
+    {
+        int c = clients[i];
+        if (c >= 1 && c <= MaxClients && TR_DeathsDoor_ShouldHaveThirdStrike(c))
+        {
+            clients[writeIdx++] = c;
+            g_bDDHeartbeatPlaying[c] = true;
+        }
+        else if (c >= 1 && c <= MaxClients)
+        {
+            g_bDDHeartbeatPlaying[c] = false;
+        }
+    }
+
+    if (writeIdx <= 0)
+    {
+        g_iStatDDHeartbeatBlocked += (origCount > 0 ? origCount : 1);
+        TR_DeathsDoor_Debug("死门拦截越权心跳音效（recipients）：orig=%d sample=%s entry=%s blocked=%d",
+            origCount, sample, soundEntry, g_iStatDDHeartbeatBlocked);
+        return Plugin_Stop;
+    }
+
+    g_iStatDDHeartbeatAllowed += writeIdx;
+    TR_DeathsDoor_Debug("死门放行合法心跳音效：kept=%d/%d sample=%s entry=%s allowed=%d",
+        writeIdx, origCount, sample, soundEntry, g_iStatDDHeartbeatAllowed);
+    if (writeIdx < origCount)
+    {
+        numClients = writeIdx;
+        g_iStatDDHeartbeatBlocked += (origCount - writeIdx);
+        return Plugin_Changed;
+    }
+    return Plugin_Continue;
+}
+
+void TR_DeathsDoor_EnsureSoundHook(bool install)
+{
+    if (install && !g_bDDSoundHookInstalled)
+    {
+        AddNormalSoundHook(TR_DeathsDoor_OnNormalSound);
+        g_bDDSoundHookInstalled = true;
+    }
+    else if (!install && g_bDDSoundHookInstalled)
+    {
+        RemoveNormalSoundHook(TR_DeathsDoor_OnNormalSound);
+        g_bDDSoundHookInstalled = false;
+    }
+}
+
+// ---------------------------------------------------------------- 全生命周期事件与 !jg 接管同步
+void TR_DeathsDoor_OnHumanTakeOverPre(int human, int bot)
+{
+    #pragma unused human
+    g_bDDInTakeOver = true;
+    if (g_bDeathsDoorActive && TR_DeathsDoorShouldBeActive()
+        && bot >= 1 && bot <= MaxClients && IsClientInGame(bot))
+    {
+        TR_DeathsDoor_SyncClient(bot, false);
+    }
+}
+
+void TR_DeathsDoor_OnHumanTakeOver(int human, int bot)
+{
+    g_bDDInTakeOver = false;
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+    if (bot >= 1 && bot <= MaxClients && IsClientInGame(bot))
+    {
+        TR_DeathsDoor_SyncClient(bot, false);
+    }
+    if (human >= 1 && human <= MaxClients && IsClientInGame(human))
+    {
+        TR_DeathsDoor_HookClient(human);
+        TR_DeathsDoor_SyncClientWithRestartGuard(human);
+    }
+}
+
+public Action L4D_OnTakeOverBot(int client)
+{
+    #pragma unused client
+    int nowTick = GetGameTickCount();
+    if (g_iDDTakeOverDepth > 0 && g_iDDTakeOverTick != nowTick)
+    {
+        g_iDDTakeOverDepth = 0;
+    }
+    g_iDDTakeOverDepth++;
+    g_iDDTakeOverTick = nowTick;
+    return Plugin_Continue;
+}
+
+public void L4D_OnTakeOverBot_Post(int client, bool success)
+{
+    #pragma unused success
+    if (g_iDDTakeOverDepth > 0)
+    {
+        g_iDDTakeOverDepth--;
+    }
+    if (g_bDeathsDoorActive && TR_DeathsDoorShouldBeActive()
+        && client >= 1 && client <= MaxClients && IsClientInGame(client))
+    {
+        TR_DeathsDoor_HookClient(client);
+        TR_DeathsDoor_SyncClientWithRestartGuard(client);
+    }
+}
+
+public void L4D_OnTakeOverBot_PostHandled(int client, bool success)
+{
+    #pragma unused client, success
+    if (g_iDDTakeOverDepth > 0)
+    {
+        g_iDDTakeOverDepth--;
+    }
+}
+
+public void L4D2_OnRevived(int client)
+{
+    if (g_bDeathsDoorActive && TR_DeathsDoorShouldBeActive()
+        && client >= 1 && client <= MaxClients && IsClientInGame(client))
+    {
+        TR_DeathsDoor_SyncClientWithRestartGuard(client);
+    }
+}
+
+public void TR_DeathsDoor_OnEventBotPlayerReplace(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused name, dontBroadcast
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+    int bot = GetClientOfUserId(event.GetInt("bot"));
+    int player = GetClientOfUserId(event.GetInt("player"));
+    if (bot > 0 && bot <= MaxClients && IsClientInGame(bot))
+    {
+        TR_DeathsDoor_SyncClient(bot, true);
+    }
+    if (player > 0 && player <= MaxClients && IsClientInGame(player))
+    {
+        TR_DeathsDoor_HookClient(player);
+        TR_DeathsDoor_SyncClientWithRestartGuard(player);
+    }
+}
+
+public void TR_DeathsDoor_OnEventPlayerBotReplace(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused name, dontBroadcast
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+    int player = GetClientOfUserId(event.GetInt("player"));
+    int bot = GetClientOfUserId(event.GetInt("bot"));
+    if (player > 0 && player <= MaxClients && IsClientInGame(player))
+    {
+        TR_DeathsDoor_SyncClient(player, true);
+    }
+    if (bot > 0 && bot <= MaxClients && IsClientInGame(bot))
+    {
+        TR_DeathsDoor_HookClient(bot);
+        TR_DeathsDoor_SyncClient(bot, false);
+    }
+}
+
+public void TR_DeathsDoor_OnEventRestartGuardSubject(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused dontBroadcast
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+    int target = 0;
+    if (StrEqual(name, "survivor_rescued", false))
+    {
+        target = GetClientOfUserId(event.GetInt("victim"));
+    }
+    else if (StrEqual(name, "revive_success", false)
+        || StrEqual(name, "defibrillator_used", false)
+        || StrEqual(name, "heal_success", false))
+    {
+        target = GetClientOfUserId(event.GetInt("subject"));
+    }
+    if (target <= 0)
+    {
+        target = GetClientOfUserId(event.GetInt("userid"));
+    }
+    if (target > 0 && target <= MaxClients && IsClientInGame(target))
+    {
+        TR_DeathsDoor_HookClient(target);
+        TR_DeathsDoor_SyncClientWithRestartGuard(target);
+    }
+}
+
+public void TR_DeathsDoor_OnEventTempHeal(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused name, dontBroadcast
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+    int subject = GetClientOfUserId(event.GetInt("subject"));
+    int actor = GetClientOfUserId(event.GetInt("userid"));
+    if (subject > 0 && subject <= MaxClients && IsClientInGame(subject))
+    {
+        TR_DeathsDoor_SyncClient(subject, true);
+    }
+    if (actor > 0 && actor <= MaxClients && actor != subject && IsClientInGame(actor))
+    {
+        TR_DeathsDoor_SyncClient(actor, true);
+    }
+}
+
+public void TR_DeathsDoor_OnEventClientState(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused dontBroadcast
+    if (!g_bDeathsDoorActive || !TR_DeathsDoorShouldBeActive())
+    {
+        return;
+    }
+    int client = GetClientOfUserId(event.GetInt("userid"));
+    if (client <= 0 || client > MaxClients || !IsClientInGame(client))
+    {
+        return;
+    }
+    TR_DeathsDoor_HookClient(client);
+    if (StrEqual(name, "player_spawn", false))
+    {
+        TR_DeathsDoor_SyncClientWithRestartGuard(client);
+    }
+    else if (StrEqual(name, "player_team", false)
+        || StrEqual(name, "player_death", false)
+        || StrEqual(name, "player_incapacitated", false)
+        || StrEqual(name, "player_ledge_grab", false))
+    {
+        TR_DeathsDoor_SyncClient(client, true);
+    }
+    else
+    {
+        TR_DeathsDoor_SyncClient(client, false);
+    }
+}
+
+public void TR_DeathsDoor_OnEventRoundStart(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused event, name, dontBroadcast
+    TR_DeathsDoor_ResetDamageStack();
+    g_bDDInTakeOver = false;
+    g_iDDTakeOverDepth = 0;
+    if (g_bDeathsDoorActive && TR_DeathsDoorShouldBeActive())
+    {
+        TR_DeathsDoor_EnsureHeartbeatPrecached();
+        TR_DeathsDoor_HookAllClients();
+        TR_DeathsDoor_EnsureTickTimer();
+        TR_DeathsDoor_SyncAllClients(true, true);
+    }
+}
+
+// ---------------------------------------------------------------- 死门主开关切换与还原（全局上限绝不置 0）
 bool TR_DeathsDoor_Apply(bool enable, char[] message, int maxlen, bool isUnload = false)
 {
     message[0] = '\0';
@@ -1010,10 +2007,19 @@ bool TR_DeathsDoor_Apply(bool enable, char[] message, int maxlen, bool isUnload 
 
     if (!TR_IsMapRunning())
     {
-        if (isUnload && g_bDeathsDoorHasOrigCvar)
+        TR_DeathsDoor_StopTickTimer();
+        TR_DeathsDoor_ResetDamageStack();
+        g_bDDInTakeOver = false;
+        g_iDDTakeOverDepth = 0;
+        if (isUnload || !enable)
         {
-            cvIncap.SetInt(g_iDeathsDoorOrigCvar);
+            if (g_bDeathsDoorHasOrigCvar && cvIncap.IntValue <= 0)
+            {
+                cvIncap.SetInt(g_iDeathsDoorOrigCvar > 0 ? g_iDeathsDoorOrigCvar : 2);
+            }
             g_bDeathsDoorActive = false;
+            strcopy(message, maxlen, "死门已关闭（无运行中地图）");
+            strcopy(g_sDeathsDoorLastResult, sizeof(g_sDeathsDoorLastResult), message);
             return true;
         }
         strcopy(message, maxlen, "死门切换未生效：当前没有运行中的地图，已回滚");
@@ -1022,120 +2028,102 @@ bool TR_DeathsDoor_Apply(bool enable, char[] message, int maxlen, bool isUnload 
         return false;
     }
 
-    // 1. 记录切换前快照，用于失败时精确回滚
     int prevCvar = cvIncap.IntValue;
-    bool prevHasSO, prevHasDO;
-    int prevSO, prevDO;
-    bool prevScriptOk = TR_DeathsDoor_ReadScriptState(prevHasSO, prevSO, prevHasDO, prevDO);
-    bool hasSessionTable, hasDirectorTable;
-    bool tableProbeOk = TR_DeathsDoor_HasDirectorTable(hasSessionTable, hasDirectorTable);
-
     if (!g_bDeathsDoorHasOrigCvar)
     {
         g_iDeathsDoorOrigCvar = prevCvar > 0 ? prevCvar : 2;
         g_bDeathsDoorHasOrigCvar = true;
     }
-    if (!g_bDeathsDoorHasOrigScript && prevScriptOk)
+    else if (prevCvar > 0)
     {
-        g_bDeathsDoorOrigHasSO = prevHasSO;
-        g_iDeathsDoorOrigSO = prevSO;
-        g_bDeathsDoorOrigHasDO = prevHasDO;
-        g_iDeathsDoorOrigDO = prevDO;
+        g_iDeathsDoorOrigCvar = prevCvar;
+    }
+
+    int normalMaxIncap = g_iDeathsDoorOrigCvar > 0 ? g_iDeathsDoorOrigCvar : 2;
+
+    bool curHasSO, curHasDO;
+    int curSO, curDO;
+    bool scriptReadOk = TR_DeathsDoor_ReadScriptState(curHasSO, curSO, curHasDO, curDO);
+    if (!g_bDeathsDoorHasOrigScript && scriptReadOk)
+    {
+        g_bDeathsDoorOrigHasSO = (curHasSO && curSO > 0);
+        g_iDeathsDoorOrigSO = (curHasSO && curSO > 0) ? curSO : normalMaxIncap;
+        g_bDeathsDoorOrigHasDO = (curHasDO && curDO > 0);
+        g_iDeathsDoorOrigDO = (curHasDO && curDO > 0) ? curDO : normalMaxIncap;
         g_bDeathsDoorHasOrigScript = true;
+    }
+
+    // 防御性清理：若重载前旧版遗留将全局 ConVar 或脚本表写成 <= 0，立即恢复为正常非零上限
+    if (cvIncap.IntValue <= 0)
+    {
+        cvIncap.SetInt(normalMaxIncap);
+    }
+    if (scriptReadOk && ((curHasSO && curSO <= 0) || (curHasDO && curDO <= 0)))
+    {
+        bool keepSO = g_bDeathsDoorHasOrigScript ? g_bDeathsDoorOrigHasSO : (curHasSO && curSO > 0);
+        int valSO = g_bDeathsDoorHasOrigScript ? g_iDeathsDoorOrigSO : normalMaxIncap;
+        bool keepDO = g_bDeathsDoorHasOrigScript ? g_bDeathsDoorOrigHasDO : (curHasDO && curDO > 0);
+        int valDO = g_bDeathsDoorHasOrigScript ? g_iDeathsDoorOrigDO : normalMaxIncap;
+        TR_DeathsDoor_WriteScriptState(keepSO, valSO, keepDO, valDO);
     }
 
     if (enable)
     {
-        if (!tableProbeOk || (!hasSessionTable && !hasDirectorTable))
-        {
-            strcopy(message, maxlen, "死门切换未生效：DirectorOptions/SessionOptions 脚本表不可用，已回滚");
-            strcopy(g_sDeathsDoorLastResult, sizeof(g_sDeathsDoorLastResult), message);
-            TR_Log("%s", message);
-            return false;
-        }
+        bool wasAlreadyActive = g_bDeathsDoorActive;
+        TR_DeathsDoor_ResetDamageStack();
+        g_bDDInTakeOver = false;
+        g_iDDTakeOverDepth = 0;
 
-        // 先激活钩子，再写入 ConVar 与脚本表，随后双向校验读回
+        TR_DeathsDoor_EnsureHeartbeatPrecached();
+        TR_DeathsDoor_EnsureSoundHook(true);
+        TR_DeathsDoor_HookAllClients();
+
         g_bDeathsDoorActive = true;
-        cvIncap.SetInt(0);
-        bool scriptWritten = TR_DeathsDoor_WriteScriptState(hasSessionTable, 0, hasDirectorTable, 0);
+        TR_DeathsDoor_EnsureTickTimer();
 
         int afterCvar = cvIncap.IntValue;
-        bool afterHasSO, afterHasDO;
-        int afterSO, afterDO;
-        bool readOk = TR_DeathsDoor_ReadScriptState(afterHasSO, afterSO, afterHasDO, afterDO);
-
-        bool cvarOk = (afterCvar == 0);
-        bool soOk = !hasSessionTable || (afterHasSO && afterSO == 0);
-        bool doOk = !hasDirectorTable || (afterHasDO && afterDO == 0);
-        bool engineOk = true;
-        int engineVal = 0;
+        int nonDamageEngineVal = afterCvar;
         if (GetFeatureStatus(FeatureType_Native, "L4D2_GetScriptValueInt") == FeatureStatus_Available)
         {
-            engineVal = L4D2_GetScriptValueInt("SurvivorMaxIncapacitatedCount", -1);
-            engineOk = (engineVal == 0);
+            nonDamageEngineVal = L4D2_GetScriptValueInt("SurvivorMaxIncapacitatedCount", afterCvar);
         }
 
-        if (!scriptWritten || !readOk || !cvarOk || !soOk || !doOk || !engineOk)
+        if (afterCvar <= 0 || nonDamageEngineVal <= 0)
         {
-            // 严格回滚到切换前状态
             g_bDeathsDoorActive = false;
-            cvIncap.SetInt(prevCvar);
-            if (prevScriptOk)
-            {
-                TR_DeathsDoor_WriteScriptState(prevHasSO, prevSO, prevHasDO, prevDO);
-            }
-            Format(message, maxlen, "死门开启未生效并已回滚（cvar=%d SO=%d/%d DO=%d/%d engine=%d）",
-                afterCvar, afterHasSO ? 1 : 0, afterSO, afterHasDO ? 1 : 0, afterDO, engineVal);
+            TR_DeathsDoor_StopTickTimer();
+            Format(message, maxlen, "死门开启校验异常并已回滚：全局上限未保持正数（cvar=%d engine=%d）",
+                afterCvar, nonDamageEngineVal);
             strcopy(g_sDeathsDoorLastResult, sizeof(g_sDeathsDoorLastResult), message);
             TR_Log("%s", message);
             return false;
         }
 
-        Format(message, maxlen, "死门已开启（倒地次数=0；cvar=%d SessionOptions=%d DirectorOptions=%d engine=%d）",
-            afterCvar, afterSO, afterDO, engineVal);
+        TR_DeathsDoor_SyncAllClients(true, !wasAlreadyActive);
+
+        Format(message, maxlen, "死门已开启（站立倒地即死；<40HP 黑白心跳门控；全局上限=%d 非受伤态引擎值=%d）",
+            afterCvar, nonDamageEngineVal);
         strcopy(g_sDeathsDoorLastResult, sizeof(g_sDeathsDoorLastResult), message);
         TR_Log("%s", message);
         return true;
     }
 
-    // 关闭死门：恢复到记录的原值并校验
-    int targetCvar = g_bDeathsDoorHasOrigCvar ? g_iDeathsDoorOrigCvar : 2;
-    bool targetHasSO = g_bDeathsDoorHasOrigScript ? g_bDeathsDoorOrigHasSO : false;
-    int targetSO = g_bDeathsDoorHasOrigScript ? g_iDeathsDoorOrigSO : targetCvar;
-    bool targetHasDO = g_bDeathsDoorHasOrigScript ? g_bDeathsDoorOrigHasDO : false;
-    int targetDO = g_bDeathsDoorHasOrigScript ? g_iDeathsDoorOrigDO : targetCvar;
-
-    bool wasActive = g_bDeathsDoorActive;
+    // 关闭死门或插件卸载：停止定时器与受伤栈，保持非零全局上限并无损还原全员原生黑白/心跳状态
     g_bDeathsDoorActive = false;
-    cvIncap.SetInt(targetCvar);
-    bool scriptRestored = TR_DeathsDoor_WriteScriptState(targetHasSO, targetSO, targetHasDO, targetDO);
+    TR_DeathsDoor_StopTickTimer();
+    TR_DeathsDoor_ResetDamageStack();
+    g_bDDInTakeOver = false;
+    g_iDDTakeOverDepth = 0;
 
-    int afterCvar = cvIncap.IntValue;
-    bool afterHasSO, afterHasDO;
-    int afterSO, afterDO;
-    bool readOk = TR_DeathsDoor_ReadScriptState(afterHasSO, afterSO, afterHasDO, afterDO);
-
-    bool cvarOk = (afterCvar == targetCvar);
-    bool soOk = (afterHasSO == targetHasSO) && (!targetHasSO || afterSO == targetSO);
-    bool doOk = (afterHasDO == targetHasDO) && (!targetHasDO || afterDO == targetDO);
-
-    if ((!scriptRestored || !readOk || !cvarOk || !soOk || !doOk) && !isUnload)
+    int targetCvar = TR_DeathsDoor_GetNormalMaxIncap();
+    if (cvIncap.IntValue <= 0)
     {
-        // 还原校验失败：回滚至切换前状态
-        g_bDeathsDoorActive = wasActive;
-        cvIncap.SetInt(prevCvar);
-        if (prevScriptOk)
-        {
-            TR_DeathsDoor_WriteScriptState(prevHasSO, prevSO, prevHasDO, prevDO);
-        }
-        Format(message, maxlen, "死门关闭还原未生效并已回滚（cvar=%d 目标=%d SO=%d/%d DO=%d/%d）",
-            afterCvar, targetCvar, afterHasSO ? 1 : 0, afterSO, afterHasDO ? 1 : 0, afterDO);
-        strcopy(g_sDeathsDoorLastResult, sizeof(g_sDeathsDoorLastResult), message);
-        TR_Log("%s", message);
-        return false;
+        cvIncap.SetInt(targetCvar);
     }
+    int activeNormalMax = cvIncap.IntValue > 0 ? cvIncap.IntValue : targetCvar;
+    TR_DeathsDoor_RestoreAllClients(activeNormalMax);
 
-    Format(message, maxlen, "死门已关闭并还原（survivor_max_incapacitated_count=%d，脚本字段已恢复）", afterCvar);
+    Format(message, maxlen, "死门已关闭并无损还原（survivor_max_incapacitated_count=%d）", activeNormalMax);
     strcopy(g_sDeathsDoorLastResult, sizeof(g_sDeathsDoorLastResult), message);
     TR_Log("%s", message);
     return true;
@@ -1169,6 +2157,28 @@ bool TR_DeathsDoor_SetEnabled(bool enable, char[] message, int maxlen)
     return ok;
 }
 
+void TR_V23Rules_OnClientPutInServer(int client)
+{
+    TR_DeathsDoor_HookClient(client);
+    if (client >= 1 && client <= MaxClients)
+    {
+        g_bDDHeartbeatPlaying[client] = false;
+    }
+    if (g_bDeathsDoorActive && TR_DeathsDoorShouldBeActive())
+    {
+        TR_DeathsDoor_SyncClient(client, true);
+    }
+}
+
+void TR_V23Rules_OnClientDisconnect(int client)
+{
+    if (g_iDDDamageStackDepth > 0)
+    {
+        TR_DeathsDoor_PopDamageStackForVictim(client);
+    }
+    TR_DeathsDoor_UnhookClient(client);
+}
+
 void TR_V23Rules_OnConVarChanged(ConVar convar, const char[] oldValue, const char[] newValue)
 {
     ConVar cvMode = FindConVar("mp_gamemode");
@@ -1194,6 +2204,15 @@ void TR_V23Rules_OnConVarChanged(ConVar convar, const char[] oldValue, const cha
     {
         bool want = convar.BoolValue;
         bool prev = StringToInt(oldValue) != 0;
+        if (!TR_IsMapRunning())
+        {
+            if (!want && g_bDeathsDoorActive)
+            {
+                char msg[160];
+                TR_DeathsDoor_Apply(false, msg, sizeof(msg), true);
+            }
+            return;
+        }
         if (want == g_bDeathsDoorActive)
         {
             return;
@@ -1213,9 +2232,30 @@ void TR_V23Rules_OnConVarChanged(ConVar convar, const char[] oldValue, const cha
 void TR_V23Rules_OnPluginStart()
 {
     g_bV23MapStarted = TR_IsMapRunning();
+    g_cvDDPillsDecayRate = FindConVar("pain_pills_decay_rate");
     TR_FF_ResetAll();
+    TR_DeathsDoor_ResetDamageStack();
     TR_FF_InstallFuelBarrelDetour();
+    TR_DeathsDoor_InstallScriptValueDetour();
+    TR_DeathsDoor_EnsureSoundHook(true);
+
     HookEventEx("break_prop", TR_FF_OnBreakPropPre, EventHookMode_Pre);
+    HookEventEx("bot_player_replace", TR_DeathsDoor_OnEventBotPlayerReplace, EventHookMode_Post);
+    HookEventEx("player_bot_replace", TR_DeathsDoor_OnEventPlayerBotReplace, EventHookMode_Post);
+    HookEventEx("player_team", TR_DeathsDoor_OnEventClientState, EventHookMode_Post);
+    HookEventEx("player_spawn", TR_DeathsDoor_OnEventClientState, EventHookMode_Post);
+    HookEventEx("round_start", TR_DeathsDoor_OnEventRoundStart, EventHookMode_Post);
+    HookEventEx("revive_success", TR_DeathsDoor_OnEventRestartGuardSubject, EventHookMode_Post);
+    HookEventEx("defibrillator_used", TR_DeathsDoor_OnEventRestartGuardSubject, EventHookMode_Post);
+    HookEventEx("survivor_rescued", TR_DeathsDoor_OnEventRestartGuardSubject, EventHookMode_Post);
+    HookEventEx("heal_success", TR_DeathsDoor_OnEventRestartGuardSubject, EventHookMode_Post);
+    HookEventEx("pills_used", TR_DeathsDoor_OnEventTempHeal, EventHookMode_Post);
+    HookEventEx("adrenaline_used", TR_DeathsDoor_OnEventTempHeal, EventHookMode_Post);
+    HookEventEx("player_incapacitated", TR_DeathsDoor_OnEventClientState, EventHookMode_Post);
+    HookEventEx("player_ledge_grab", TR_DeathsDoor_OnEventClientState, EventHookMode_Post);
+    HookEventEx("player_hurt", TR_DeathsDoor_OnEventClientState, EventHookMode_Post);
+    HookEventEx("player_death", TR_DeathsDoor_OnEventClientState, EventHookMode_Post);
+
     if (g_cvNoWaterSlowdown != null)
     {
         g_cvNoWaterSlowdown.AddChangeHook(TR_V23Rules_OnConVarChanged);
@@ -1235,7 +2275,9 @@ void TR_V23Rules_OnPluginStart()
     }
     if (TR_IsMapRunning())
     {
+        TR_DeathsDoor_EnsureHeartbeatPrecached();
         TR_FF_HookExistingProps();
+        TR_DeathsDoor_HookAllClients();
     }
 }
 
@@ -1251,11 +2293,24 @@ void TR_V23Rules_OnAllPluginsLoaded()
 void TR_V23Rules_OnMapStart()
 {
     g_bV23MapStarted = true;
+    g_cvDDPillsDecayRate = FindConVar("pain_pills_decay_rate");
     TR_FF_ResetAll();
     TR_Water_OnMapReset();
+    TR_DeathsDoor_StopTickTimer();
+    TR_DeathsDoor_ResetDamageStack();
+    g_bDDInTakeOver = false;
+    g_iDDTakeOverDepth = 0;
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        g_bDDHeartbeatPlaying[i] = false;
+    }
     g_bDeathsDoorHasOrigScript = false;
     g_bDeathsDoorActive = false;
+    g_bDDHeartbeatPrecached = false;
+    TR_DeathsDoor_EnsureHeartbeatPrecached();
+    TR_DeathsDoor_EnsureSoundHook(true);
     TR_FF_HookExistingProps();
+    TR_DeathsDoor_HookAllClients();
 }
 
 void TR_V23Rules_OnRuntimeReady(const char[] reason)
@@ -1285,12 +2340,22 @@ void TR_V23Rules_OnRuntimeReady(const char[] reason)
 void TR_V23Rules_OnMapEnd()
 {
     g_bV23MapStarted = false;
+    g_bDDHeartbeatPrecached = false;
+    TR_DeathsDoor_StopTickTimer();
+    TR_DeathsDoor_ResetDamageStack();
+    g_bDDInTakeOver = false;
+    g_iDDTakeOverDepth = 0;
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        g_bDDHeartbeatPlaying[i] = false;
+    }
     TR_FF_ResetAll();
 }
 
 void TR_V23Rules_OnPluginEnd()
 {
     TR_FF_UninstallFuelBarrelDetour();
+    TR_DeathsDoor_UninstallScriptValueDetour();
     // 卸载插件时务必恢复 WaterSlowsMovement 与死门规则原值
     if (g_bWaterApplied || g_bWaterSavedOriginal)
     {
@@ -1305,9 +2370,46 @@ void TR_V23Rules_OnPluginEnd()
         char msg[160];
         TR_DeathsDoor_Apply(false, msg, sizeof(msg), true);
     }
+    else
+    {
+        TR_DeathsDoor_StopTickTimer();
+        TR_DeathsDoor_ResetDamageStack();
+    }
+    TR_DeathsDoor_UnhookAllClients();
+    TR_DeathsDoor_EnsureSoundHook(false);
 }
 
 // ---------------------------------------------------------------- Left4DHooks ScriptValue 统一拦截
+public Action L4D2_OnGetScriptValueVoid(const char[] key, fieldtype_t &type, VariantBuffer retVal, int hScope)
+{
+    #pragma unused hScope
+    if (!g_bV23MapStarted)
+    {
+        return Plugin_Continue;
+    }
+    if (StrEqual(key, "WaterSlowsMovement", false))
+    {
+        if (TR_NoWaterSlowdownActive())
+        {
+            type = FIELD_INTEGER;
+            retVal.m_int = 0;
+            return Plugin_Handled;
+        }
+        return Plugin_Continue;
+    }
+    if (StrEqual(key, "SurvivorMaxIncapacitatedCount", false))
+    {
+        if (TR_DeathsDoor_ShouldInterceptIncapCount())
+        {
+            type = FIELD_INTEGER;
+            retVal.m_int = 0;
+            return Plugin_Handled;
+        }
+        return Plugin_Continue;
+    }
+    return Plugin_Continue;
+}
+
 public Action L4D2_OnGetScriptValueInt(const char[] key, int &retVal, int hScope)
 {
     #pragma unused hScope
@@ -1326,7 +2428,7 @@ public Action L4D2_OnGetScriptValueInt(const char[] key, int &retVal, int hScope
     }
     if (StrEqual(key, "SurvivorMaxIncapacitatedCount", false))
     {
-        if (g_bDeathsDoorActive && TR_DeathsDoorShouldBeActive())
+        if (TR_DeathsDoor_ShouldInterceptIncapCount())
         {
             retVal = 0;
             return Plugin_Handled;
@@ -1353,7 +2455,7 @@ public Action L4D_OnGetScriptValueInt(const char[] key, int &retVal)
     }
     if (StrEqual(key, "SurvivorMaxIncapacitatedCount", false))
     {
-        if (g_bDeathsDoorActive && TR_DeathsDoorShouldBeActive())
+        if (TR_DeathsDoor_ShouldInterceptIncapCount())
         {
             retVal = 0;
             return Plugin_Handled;

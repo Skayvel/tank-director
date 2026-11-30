@@ -31,8 +31,8 @@
 | **实现的外部回调**（Left4DHooks 19 + SourceMod 1） | 20 | 3 | 6 | 11 |
 | **调用的外部 Native** | 4 | 4 | 0 | 0 |
 
-> ConVar 总计 88 = 6 个全局开关 + 49 个插件参数 + 28 个引擎参数 + 4 个脚本参数 + 1 个内部桥接。
-> 其中 `CreateConVar` 实际注册 56 个（55 个 `tankrun_*` + `tankrun_bridge`），其余为 `FindConVar` 绑定的引擎参数与 VScript 字段。
+> 基线分级表统计（v2.2.11）：6 个全局开关 + 49 个插件参数 + 28 个引擎参数 + 4 个脚本参数 + 1 个内部桥接 = 88。
+> **v2.3.3 现行规模**：参数表容量 `TR_PARAM_MAX = 112`，菜单参数表实际注册 **92 项**（60 个入表自有 `tankrun_*` ConVar + 28 个 `FindConVar` 引擎参数 + 4 个 VScript 字段；另有 6 个全局开关与 1 个内部桥接 `tankrun_bridge` 不入表，并新增 `sm_tank2` 及内嵌 `sm_jg`/`sm_join` 命令，完整列表见 [commands.md](commands.md) 与 [convars.md](convars.md)）。
 
 ---
 
@@ -242,7 +242,7 @@ if (GetFeatureStatus(FeatureType_Native, "TankRun_GetLiveReplicas") == FeatureSt
 | `tankrun_bridge` 报文格式 | 见 4.5 |
 | 日志文本与字段顺序 | 用于人工阅读与 grep，不是稳定协议 |
 | `tankrun_control_dump.txt` 的分块与行号 | 行号随参数个数变化，不要写死 |
-| 参数表容量（`TR_PARAM_MAX = 84`） | 当前已用 81 项；新增参数可能调整容量 |
+| 参数表容量（`TR_PARAM_MAX = 112`） | 当前已用 92 项（剩余 20 槽）；新增参数可能调整容量 |
 | 内部定时器周期（扫描 0.25 秒、校正 5 秒等） | 可随版本调整 |
 | 补位实体的内部状态与命名 | 属于实现细节 |
 | 文件格式细节（`键=值` 的顺序、注释行） | 读入兼容，写出的顺序不保证 |
@@ -254,7 +254,7 @@ if (GetFeatureStatus(FeatureType_Native, "TankRun_GetLiveReplicas") == FeatureSt
 | 你想做的事 | 建议 |
 |---|---|
 | 只改参数默认值 | 用 `configs/` 或 `server.cfg`，不要改源码 |
-| 加一个新参数 | 需要同时改 `TR_CreateConVar`、`TR_RegisterParams`、`TR_PARAM_MAX`（已满） |
+| 加一个新参数 | 需要同时改 `TR_CreateConVar`、`TR_RegisterParams`；超过 112 项前须同步调大 `TR_PARAM_MAX` |
 | 依赖某个 ConVar | 只用 A 级；B 级要写清你测过的构建与场景 |
 | 依赖日志做自动化 | 不要。日志不是协议；请用 `sm_tank_dump` 的字段或 SourceMod API |
 | 接 Left4DHooks | 先读 [回调参考](left4dhooks.md) 的能力边界，避免假设它做不到的事 |

@@ -46,16 +46,19 @@ $spcomp = Join-Path $sm 'spcomp.exe'
 
 ## 3. 打包
 
-发布包结构（v2.2.5 起）：
+精简发布包结构（v2.3.3）：
 
 ```
-TankRun-Control-Center-vX.Y.Z.zip
+TankRun-Control-Center-v2.3.3.zip
 └── addons/sourcemod/
     ├── plugins/tankdirector_menu.smx
-    └── gamedata/tankrun_firstrock.txt
+    └── gamedata/
+        ├── tankrun_firstrock.txt
+        ├── tankrun_wipe.txt
+        └── tankrun_rocktarget.txt
 ```
 
-2.1.6 / 2.1.7 的包还包含 `addons/sourcemod/scripting/` 源码与 `README.md`。
+传入 `-Full`（`.\tools\package.ps1 -Full`）还会一并生成包含完整对应源码、配置样例、构建脚本、`LICENSE`、`NOTICE`、`SOURCE.md` 与内部校验清单的 `TankRun-Control-Center-v2.3.3-full.zip`。
 
 ## 4. 发布前检查
 
@@ -68,7 +71,7 @@ python .\tools\compare-smx.py .\dist\<已发布>.smx .\build\tankdirector_menu.s
 
 # 3) 包内容
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::OpenRead('.\dist\TankRun-Control-Center-v2.2.8.zip').Entries |
+[System.IO.Compression.ZipFile]::OpenRead('.\dist\TankRun-Control-Center-v2.3.3.zip').Entries |
   ForEach-Object { $_.FullName }
 ```
 
@@ -76,7 +79,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 1. 编译 0 error / 0 warning（严格模式）；
 2. `compare-smx.py` 报告 `.code` / `.publics` / `.pubvars` / `.natives` 全部 `YES`；
-3. ZIP 只包含 `plugins/tankdirector_menu.smx` 与 `gamedata/tankrun_firstrock.txt`；
+3. 精简 ZIP 精确包含 `plugins/tankdirector_menu.smx` 与全部 3 份 `gamedata/*.txt`（正斜杠 `/` 路径）；
 4. `gamedata` 里的 SHA256 注释与当前目标构建一致；
 5. SMX 的 `.names` 里没有构建者的绝对路径（见 4.2）。
 

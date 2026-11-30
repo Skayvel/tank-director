@@ -11,7 +11,9 @@ left4dead2/
 │   │   ├── tankdirector_menu.smx      (本插件)
 │   │   └── ...
 │   └── gamedata/
-│       └── tankrun_firstrock.txt       (必需)
+│       ├── tankrun_firstrock.txt       (原生首石禁拳签名)
+│       ├── tankrun_wipe.txt            (团灭快进偏移)
+│       └── tankrun_rocktarget.txt      (投石目标描边/骗拳/油桶归因只读签名)
 └── cfg/server.cfg
 ```
 

@@ -65,7 +65,7 @@
 
 ## 5. 真人席位与流程节奏
 
-控制中心 v2.2.12 已直接内嵌 `tankrun_human_seats`（v1.3.0）席位模块与流程节奏模块（开场跳过 + 合作团灭快进），独立版 `tankrun_human_seats.smx`（v1.3.0）也可单独部署且具备自动互斥防双抢机制；若旧版独立 `tankrun_human_seats.smx`（v1.0.0/v1.1.0）仍留在 `addons/sourcemod/plugins/` 中，控制中心加载后会自动将其卸载并接管（建议同步删除旧文件）：
+控制中心自 v2.3 起已直接内嵌 `tankrun_human_seats`（v1.3.0）席位模块与流程节奏模块（开场跳过 + 合作团灭快进），独立版 `tankrun_human_seats.smx`（v1.3.0）也可单独部署且具备自动互斥防双抢机制；若旧版独立 `tankrun_human_seats.smx`（v1.0.0/v1.1.0）仍留在 `addons/sourcemod/plugins/` 中，控制中心加载后会自动将其卸载并接管（建议同步删除旧文件）：
 
 - 默认最多 4 名幸存者；服务器有 `survivor_limit` 时沿用其值；高容量模式提升到 8；占槽统计同时计入在线真人的 AFK/预约替身，防止挂机后超员。
 - 空闲无主幸存者 Bot 会被清理（先清已死亡无主 Bot 再清存活无主 Bot），避免残留死 Bot 导致误判团灭；场上 0 幸存者时引擎 `CDirector::CheckForAllSurvivorsDead`（`totalSurvivors != 0 && standingSurvivors == 0`）不触发团灭，绝不碰感染者、Tank 或容量替身。

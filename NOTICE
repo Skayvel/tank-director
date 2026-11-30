@@ -92,24 +92,57 @@ and `CDirector::UpdateScenarioState` (VA `0x10271bfd`). Runtime code validates
 both duration (~7.0s) and remaining time (~7.0s) before writing and falls back
 safely to stock behavior on any mismatch.
 
-`gamedata/tankrun_rocktarget.txt` contains a 43-byte x86 instruction pattern
-and two verified integer offsets (`TankAttack::m_hTarget = 52` / `0x34` and
-`TankAttack::ThrowRockHelper_ReadTargetRel = 216` / `0xd8`) used by a read-only
-Dynamic Hooks detour on `TankAttack::ThrowRockHelper` (VA `0x10472d00`) for the
-same Windows x86 build of `server.dll` (`PatchVersion 2.2.4.3`, size `9,130,288`,
-SHA-256 `a93ec916a8f26fbea85688c321d2ba8dd346d435fab09a0b926dd950c2e1ea12`).
-Runtime code performs strict OS, signature, offset, and read-only entry/internal
-instruction byte checks before enabling the detour and disables the native rock
-target glow path safely on any mismatch.
+`gamedata/tankrun_rocktarget.txt` contains seven x86 instruction patterns and
+nine verified integer offsets for the same Windows x86 build of `server.dll`
+(`PatchVersion 2.2.4.3`, size `9,130,288`,
+SHA-256 `a93ec916a8f26fbea85688c321d2ba8dd346d435fab09a0b926dd950c2e1ea12`),
+used exclusively by read-only Dynamic Hooks detours and pointer/handle reads:
+    - Signatures:
+      * `TankRun::TankAttack::ThrowRockHelper` (43 bytes with wildcards, VA
+        `0x10472d00`): observes rock lock target `[TankAttack + 0x34]`;
+      * `TankRun::TankAttack::OnContact` (32 bytes, VA `0x10473c70`): observes
+        immediate physical-contact target switch at `[TankAttack + 0x34]`;
+      * `TankRun::TankBehavior::Update` (36 bytes, VA `0x10474280`): observes
+        native AI Tank melee decision context against the primary threat;
+      * `TankRun::TankBehavior::OnContact` (50 bytes with wildcards, VA
+        `0x104743d0`): distinguishes prop/door contact punches from survivor
+        contact punches;
+      * `TankRun::NextBotPlayer::PressMeleeButton` (31 bytes with wildcards, VA
+        `0x10396730`): captures causal call-stack context of AI melee presses;
+      * `TankRun::CFuelBarrelProp::Explode` (48 bytes with wildcards, VA
+        `0x102c0940`) and `TankRun::CFuelBarrelPiece::SpawnFire` (59 bytes with
+        wildcards, VA `0x102bfd90`): scope fuel-barrel primary and flying-piece
+        inferno creation to the exact C++ call stack for friendly-fire
+        attribution.
+    - Offsets: `TankAttack::m_hTarget` (`52` / `0x34`),
+      `TankAttack::ThrowRockHelper_ReadTargetRel` (`216` / `0xd8`),
+      `Tank::m_pPlayerInput` (`17008` / `0x4270`),
+      `Tank::m_pBodyInterface` (`17200` / `0x4330`),
+      `Tank::m_pVisionInterface` (`17212` / `0x433c`),
+      `ZombieBotVision::m_hPrimaryThreat` (`328` / `0x148`),
+      `PlayerBody::m_lookAtExpire` (`108` / `0x6c`),
+      `PlayerBody::m_lookAtReply` (`120` / `0x78`), and
+      `CFuelBarrelProp::m_hAttacker` (`5796` / `0x16a4`).
+Runtime code performs strict OS, signature, offset, and read-only instruction
+byte checks before enabling each detour and disables the affected native
+observation path safely on any mismatch.
 
-* It contains no game code, data files, assets, symbols or decompiled source.
-* It was derived from static analysis of a legitimately installed copy of the
-  game, for interoperability and modding purposes.
-* It is a short functional pattern rather than an expressive work. It is
-  nevertheless disclosed here so that redistributors can make their own
-  assessment.
-* The pattern is build-bound: the corresponding `server.dll` SHA256 is recorded
-  in the file and in `docs/compatibility/32-bit-baseline.md`.
+In addition, `scripting/tankrun/tr_v23_rules.inc` (Death's Door mode) optionally
+invokes `LoadGameConfigFile("left4dhooks.l4d2")` at runtime to look up
+`L4DD::CDirector::GetScriptValueInt` from an already-installed copy of the
+external Left4DHooks dependency. This repository does NOT copy or distribute
+`left4dhooks.l4d2`, and falls back safely when that external configuration or
+signature is unavailable.
+
+* These gamedata files contain no game code, data files, assets, symbols or
+  decompiled source.
+* They were derived from static analysis of a legitimately installed copy of
+  the game, for interoperability and modding purposes.
+* They consist of short functional patterns and numeric structure offsets
+  rather than expressive works. They are nevertheless disclosed here so that
+  redistributors can make their own assessment.
+* They are build-bound: the corresponding `server.dll` SHA256 is recorded in
+  each file and in `docs/compatibility/32-bit-baseline.md`.
 
 This repository does NOT contain:
     - game binaries, VPK archives, models, materials or other game assets;

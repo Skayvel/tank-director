@@ -1,12 +1,48 @@
 # 公开发布检查报告
 
-对本仓库作为**公开发行版**的最终核查记录。核查时间：2026-11-20。
+对本仓库作为**公开发行版**的核查记录。首次公开核查时间：2026-11-20（`v2.2.8`）；最新正式版复核时间：**2026-11-30（`v2.3.3`）**。
 
-**结论**：源码可独立编译、链接零死链、无私有路径、无第三方反编译资料、无二进制除发布包外。**唯一阻塞项是许可证**。在补齐 `LICENSE` 之前，不应推送或发布。
+**最新结论（`v2.3.3`）**：**Go**。7/7 编译目标通过 `spcomp 1.12.0.7260 -E` 严格编译（0 error / 0 warning）；与已实测验收基线 `v2.3.3-test (7a7d419c)` 同源比对通过，且 `-full.zip` 独立重编与随包 `.smx` 五大核心段（`.code` / `.publics` / `.pubvars` / `.natives` / `.names`）100% 逐字节一致；全仓 Markdown 链接 0 死链；0 本机隐私路径泄露；`LICENSE` 与 `NOTICE` 完整覆盖全部 3 份 `gamedata/*.txt` 及上游归属。
 
 ---
 
-## 0. 发布结论（Go / No-Go）
+## v2.3.3 正式版增量复核摘要（2026-11-30）
+
+### A. 7/7 严格编译结果（SourcePawn `1.12.0.7260 -E`）
+
+| 目标 | 源码 | SMX 字节 | Code | Data | Stack/heap | SHA256 | 结果 |
+|---|---|---:|---:|---:|---:|---|---|
+| 控制中心 | `scripting/tankdirector_menu.sp` | 277,503 | 694,448 | 280,896 | 19,480 | `4B2B9BCF86298E535ED6B13EB79CD988DD5860DC72CC6F65F9D24A5C998164F2` | ✅ |
+| 独立容量插件 | `scripting/tankrun_capacity.sp` | 41,569 | 92,564 | 34,860 | 18,172 | `3FD28D6582EEB05A81152C86681709D9B177A15778594373DDFF694E841969BD` | ✅ |
+| 真人席位 | `scripting/tankrun_human_seats.sp` | 25,098 | 45,724 | 21,272 | 16,568 | `1ABA49D28A38E4864C922440FB5A14A26CAC6ACB7CCBAB0516FCCF5B86066691` | ✅ |
+| Tick 采样 | `scripting/tankrun_tick_telemetry.sp` | 8,008 | 10,972 | 4,412 | 16,640 | `692FF6A622F66425E477BA05447680B2D22460767E991CFEA663D98673ED74D8` | ✅ |
+| M08 记录器 | `scripting/tankrun_m08_probe.sp` | 15,898 | 26,248 | 17,252 | 17,324 | `AA8E3EEA0A861601361F212600FB8187C6962FDE2A61E589A744C3D39086CFB1` | ✅ |
+| 生成记录器 0.2.3 | `scripting/tankrun_spawn_logger_v023.sp` | 30,472 | 69,920 | 34,436 | 19,848 | `D3A4E63EA2F5106984549978A1C22BC6F78DD5C1D334B9E9C60DC08040FA36F5` | ✅ |
+| M01 诊断骨架 | `scripting/tankrun_control.sp` | 3,661 | 4,460 | 3,204 | 16,724 | `8281F8CB1D502C59E8C6C29B0F53C77545EFD7417BA1ECCABEA118B95DB908F3` | ✅ |
+
+### B. 二进制同源比对核验（`tools/compare-smx.py`）
+
+1. **与已验收测试基线 `v2.3.3-test`（`7a7d419cab528c8a8a212405dc2592c0d67f6a79`，SMX SHA256 `550D87494B752360D76ED91ECCBAD7A3542DACFA2655AF3D972B8F4D9720CBFC`）比对**：
+   - 源码树 `scripting/`、`gamedata/`、`configs/` 与 `7a7d419c` 唯一代码改动为 `scripting/tankrun/tr_core.inc` 中 `#define TR_VERSION` 从 `"2.3.3-test"` 改为 `"2.3.3"`（0 行运行逻辑变更）。
+   - `.publics`（`6,760` B，SHA256 `01f5d5d5…`）、`.natives`（`1,060` B，SHA256 `e7fa9b48…`）、`.names`（`65,473` B，SHA256 `43292eab…`）三段 **100% 逐字节一致（`YES`）**。
+   - `.data` 段从 `280,936` B 变为 `280,908` B（净减 `28` B）：正好对应源码中 `TR_VERSION` 展开的 **7 处字符串常量**每处由 `"2.3.3-test\0\0"`（12 B 对齐）变为 `"2.3.3\0\0\0"`（8 B 对齐，每处 `-4` B，`7 × 4 = 28` B），外加编译时间戳 ASCII（5 B）及排在 `TR_VERSION` 之后的二维数组行指针与 `myinfo` 字符串偏移同步平移（尾部 1,912 字节差异为 `0`）。
+   - `.code` 段长度完全一致（`694,468` B，代码尺寸 `694,448` B）：全段逐字节核验确认仅存在 `2,426` 处 32 位 `.data` 常量偏移立即数同步重定位（偏移量严格落在 `{-4, -8, -12, -16, -20, -24, -28}`），**未解释原始指令字节差异为 `0`**；`.pubvars`（`4,224` B）528 个符号名 100% 一致，仅位于 `TR_VERSION` 之后的 94 个变量地址同步平移 `-8/-20/-24` B。
+2. **独立发行包 `TankRun-Control-Center-v2.3.3-full.zip` 解压重编比对**：
+   - 将 `dist/TankRun-Control-Center-v2.3.3-full.zip` 解压至干净临时目录后独立执行 `tools/build.ps1 -Target all`，并用 `compare-smx.py` 比对随包 `addons/sourcemod/plugins/tankdirector_menu.smx` 与新建 `build/tankdirector_menu.smx`：**`.code`、`.publics`、`.pubvars`、`.natives`、`.names` 五大核心段 100% 逐字节一致（全部 `YES`）**，仅 `.data` 编译时刻字段不同。
+
+### C. 发行包三件套与合规披露核验
+
+| 产物 | 字节 | SHA256 | 核验结论 |
+|---|---:|---|---|
+| `dist/TankRun-Control-Center-v2.3.3.zip` | 276,578 | `4D095DA906C309E9FEE3C92AFA575FA2D2235CE27D1F6D250D78CBEEF8DA9E66` | 精确 4 条目（1 SMX + 3 gamedata），100% `/` 路径 |
+| `dist/TankRun-Control-Center-v2.3.3-full.zip` | 530,154 | `47F2C045FF5E62F2B9EF8D01743F329D65D1C46E573AAA2B40608516E4D995B1` | 39 条目（含完整源码/配置/工具/许可与内部校验单 38/38 通过，内嵌 `README.md` UTF-8 零乱码），100% `/` 路径，0 `build/` 或隐私路径 |
+| `dist/SHA256SUMS.txt` | 850 | `ACEE6D63DC4B5978EBC1493CA5C3C0E593F5C2E9CA8172B8A0AE7F20E0C258C6` | 无 UTF-8 BOM，完整列出 SMX、3 份 gamedata 与双包哈希 |
+
+`NOTICE` 已补全 `gamedata/tankrun_wipe.txt`（`CDirector::m_RestartTimer`）与 `gamedata/tankrun_rocktarget.txt`（7 个只读 DHooks 观测签名 + 9 个结构体/指令偏移）及 `l4d_skip_intro` 实体 I/O 设计参考披露。以下第 0–11 节保留 `2026-11-20` 首次公开发布审计的完整方法与基线记录。
+
+---
+
+## 0. 首次公开发布结论（2026-11-20 基线记录，Go / No-Go）
 
 **结论：Go（有条件）。** 版权与许可证审计已完成，硬阻塞清零。
 

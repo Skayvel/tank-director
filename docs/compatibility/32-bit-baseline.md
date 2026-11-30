@@ -49,7 +49,7 @@ PatchVersion 声明 `2.2.4.3`。完整清单见 `indexes/artifacts.json`。2026-
 |---|---|---|
 | 客户端槽位 | 31（32 有崩溃风险） | L4DToolZ 上游 + 项目实测 |
 | 槽位 33 崩溃 | `UpdatePlayerName with bogus slot` | 同构建 `client.dll` 指令 |
-| 参数表容量 | 84 项（当前已注册 81 项） | `TR_PARAM_MAX` |
+| 参数表容量 | 112 项（当前已注册 92 项） | `TR_PARAM_MAX` |
 | 服务器单进程可用内存 | 32 位地址空间 | 平台限制 |
 
 ## 5. 32 位下的验证状态

@@ -1,99 +1,89 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Tank Director contributors
 
-// Tank Run v2.3 仇恨提示层（Rock Target Glow）
+// Tank Run v2.3.2 真实本体可透视仇恨描边层（Real-Entity Rock Target Glow）
 //   - 开关：tankrun_rock_target_glow（默认 0，仅 Tank Run 合作）
-//   - 仅于已确认的投石锁定段显示；仅游戏内活着的真人生还者可见
-//   - 被锁生还者在锁定自己的 Tank 上看红边；其他真人生还者在 Tank 与对应被锁生还者上看同一配对色
-//   - 最多 8 种中等亮度非红配对色；超出 8 组时新被锁者红边保留，配对色对他人隐藏
-//   - 绝不全局改写真实玩家/Tank 的 m_iGlowType / m_glowColorOverride
-//   - 代理数量有界：每只 Tank <= 2 个代理，每个目标生还者 <= 1 个代理
-//   - 保守严格非泄露可见门：通过 SDKHook_SetTransmit 实时零正缓存校验（0ms 过期容忍），
-//     要求主体 3D 碰撞盒中心及 8 个包络角点全部严格无遮挡（!TR_DidHit && !TR_StartSolid），
-//     墙/闭门/拐角/部分遮挡/传送瞬移后同帧立即阻断传输，防止 m_iGlowType=3 泄露已遮挡轮廓
-//   - 严禁猜测目标，严格绑定投石代次（throwGen）：
-//     容量路径读 TC_ATTACK_ROCK 的 attackTargetUid 与 rockThrowGen；
-//     原版路径通过只读 DHooks Pre/Post detour 观测 TankAttack::ThrowRockHelper 的 [TankAttack + 0x34]，
-//     仅绑定当前投石代次，正常取消/动画中断/接管/离手/断线/换队均立即清理观测并失效代次。
+//   - 完全弃用动作脱节的 prop_dynamic 外套代理（全程创建代理实体数恒为 0），
+//     直接在真实 Tank 本体实体（原版 AI Tank CTerrorPlayer 与容量补位 Tank CDynamicProp）上驱动原版 DT_GlowProperty
+//     （m_iGlowType=3 / m_glowColorOverride / m_nGlowRange=0 / m_nGlowRangeMin=0 / m_bFlashing），
+//     100% 共享主场景同帧骨骼、多层动画 AnimOverlay、pose parameters 与 IK，实现零延迟像素级贴合与全图穿墙常亮。
+//   - 配色与转锁警示（单人/多人清晰统一，绝不触碰任何生还者实体的默认友方透视轮廓）：
+//       * 初始投石锁定态：高饱和警示鲜红 RGB(255, 36, 36)，可透视稳态常亮（m_bFlashing = 0）；
+//       * 同次投石中途转锁态（物理接触抢仇恨 / 目标切换）：亮琥珀橙金 RGB(255, 185, 20) + 高频脉动闪烁（m_bFlashing = 1）。
+//   - 零延迟状态机与单次快照精确恢复：
+//       * 原版路径：ThrowRockHelper Pre 同 tick 观测交接消除起手 4~5 ticks 空白；可选 TankAttack::OnContact Post
+//         当微秒捕获物理接触转锁；离手、打断、硬直、脱离投石序列、死亡、接管、换队、开关关闭、回合结束或卸载时
+//         当帧立即精确恢复该实体首次抓拍的原始发光快照（原为 0 则全部归零），绝不重复覆盖已激活快照，尸体零残留。
+//       * 补位路径：TC_ATTACK_ROCK 当 tick 激活全图可透视描边，OnGameFrame 每 tick 实时复核生命/致死状态与目标有效性，
+//         离手、取消、死亡或移除时当帧恢复。
+//   - 全图可透视常亮轮廓（无 LOS 视线遮挡熄灭、无远近距离裁剪）：
+//       * 固定驱动 m_iGlowType = 3、m_nGlowRange = 0（无最大距离衰减裁剪）、m_nGlowRangeMin = 0（零近距盲区），
+//         隔墙、隔门、隔车及远近距离全程稳定穿墙常亮。
 
 #if defined _tankrun_rock_glow_included
  #endinput
 #endif
 #define _tankrun_rock_glow_included
 
-#define TR_GLOW_MAX_COLORS        8
-#define TR_GLOW_MAX_REPLICAS      32
-#define TR_GLOW_MAX_PROXY_SLOTS   160    // 上界：32原版*2 + 32补位*2 + 32生还者*1 = 160
-#define TR_GLOW_MAX_EDICTS        2048
-
-#define TR_GLOW_ROLE_NONE         0
-#define TR_GLOW_ROLE_TANK_RED     1
-#define TR_GLOW_ROLE_TANK_PAIR    2
-#define TR_GLOW_ROLE_SURV_PAIR    3
+#define TR_GLOW_MAX_REPLICAS                32
 
 // 打包 RGB (L4D2 m_glowColorOverride = R + G*256 + B*65536)
-#define TR_GLOW_RGB(%1,%2,%3)     ((%1) | ((%2) << 8) | ((%3) << 16))
-#define TR_GLOW_COLOR_RED         TR_GLOW_RGB(255, 40, 40)
+#define TR_GLOW_RGB(%1,%2,%3)               ((%1) | ((%2) << 8) | ((%3) << 16))
+#define TR_GLOW_COLOR_LOCK                  TR_GLOW_RGB(255, 36, 36)     // 初始投石锁定：稳态警示鲜红
+#define TR_GLOW_COLOR_SWITCH                TR_GLOW_RGB(255, 185, 20)    // 中途目标转锁：闪烁亮琥珀金
 
-// 8 种中等亮度、高区分度、非红配对色
-static const int TR_GLOW_PAIR_PALETTE[TR_GLOW_MAX_COLORS] = {
-    TR_GLOW_RGB(64, 210, 220),   // 0: 青色 Cyan
-    TR_GLOW_RGB(230, 185, 55),   // 1: 琥珀金 Amber
-    TR_GLOW_RGB(70, 215, 130),   // 2: 薄荷绿 Mint
-    TR_GLOW_RGB(80, 165, 240),   // 3: 天蓝 Sky
-    TR_GLOW_RGB(185, 115, 235),  // 4: 兰紫 Orchid
-    TR_GLOW_RGB(165, 215, 70),   // 5: 青柠 Lime
-    TR_GLOW_RGB(55, 180, 165),   // 6: 蓝绿 Teal
-    TR_GLOW_RGB(225, 160, 95)    // 7: 暖杏 Apricot
-};
+#define TR_GLOW_NATIVE_TARGET_EXPECTED_OFF  0x34
+#define TR_GLOW_NATIVE_READ_REL_EXPECTED    0xD8
+#define TR_GLOW_CONTACT_WRITE_REL_EXPECTED  0xC5
+#define TR_GLOW_NATIVE_OBS_TTL              0.60
+#define TR_GLOW_RECENT_HELPER_TTL           0.12
+#define TR_GLOW_TYPE_CONSTANT               3
+#define TR_GLOW_RANGE_UNLIMITED             0
+#define TR_GLOW_RANGE_MIN_NONE              0
+
+enum struct TR_GlowSnapshot
+{
+    bool captured;
+    int  entRef;
+    int  origType;
+    int  origColor;
+    int  origRange;
+    int  origRangeMin;
+    int  origFlashing;
+    int  lastType;
+    int  lastColor;
+    int  lastRange;
+    int  lastRangeMin;
+    int  lastFlashing;
+}
 
 enum struct TR_GlowTankState
 {
-    int targetUid;          // 当前确认锁定的生还者 userid（0=未锁定）
-    int colorSlot;          // 0..7 或 -1（溢出/无配对色）
-    int throwGen;           // 绑定的投石代次（0=无有效锁定）
-    int redProxyRef;        // 代理 #1：仅被锁者可见红边
-    int pairProxyRef;       // 代理 #2：仅其他真人生还者可见配对色
+    int  subjectRef;        // 绑定的真实 Tank 本体 EntRef
+    int  targetUid;         // 当前确认锁定的生还者 userid（0=未锁定）
+    int  initialTargetUid;  // 本次投石代次首次锁定的生还者 userid（用于识别中途转锁）
+    int  throwGen;          // 绑定的投石代次（0=无有效锁定）
+    bool switchedTarget;    // 本次投石期间是否发生过中途目标转锁
+    bool sawThrowSeq;       // 原版 Tank 是否已进入投石序列 48..51（用于帧级检测脱离序列打断）
 }
 
-enum struct TR_GlowSurvivorState
-{
-    int targetUid;          // 记录生还者 userid，便于断线/离队后可靠清理
-    int colorSlot;          // 0..7 或 -1
-    int pairProxyRef;       // 最多 1 个代理：仅其他真人生还者可见配对色
-}
-
-enum struct TR_GlowProxyMeta
-{
-    int entRef;
-    int role;
-    int subjectRef;
-    int replicaSlot;        // 仅补位 Tank 代理有效（0..31），否则 -1
-    int targetUid;
-    int colorSlot;
-    int throwGen;           // 绑定的投石代次，防陈旧代理跨投石放行
-}
-
-// 目标组分配表（最多 8 种配对色）
-int g_iGlowGroupUid[TR_GLOW_MAX_COLORS];
-int g_iGlowGroupRefs[TR_GLOW_MAX_COLORS];
-
-TR_GlowTankState     g_GlowNativeTank[MAXPLAYERS + 1];
-TR_GlowTankState     g_GlowReplicaTank[TR_GLOW_MAX_REPLICAS];
-TR_GlowSurvivorState g_GlowSurvivor[MAXPLAYERS + 1];
-TR_GlowProxyMeta     g_GlowProxies[TR_GLOW_MAX_PROXY_SLOTS];
-int                  g_iGlowEntToMeta[TR_GLOW_MAX_EDICTS]; // O(1) 实体索引 -> 代理元数据映射
+TR_GlowTankState g_GlowNativeTank[MAXPLAYERS + 1];
+TR_GlowTankState g_GlowReplicaTank[TR_GLOW_MAX_REPLICAS];
+TR_GlowSnapshot  g_GlowSnapNative[MAXPLAYERS + 1];
+TR_GlowSnapshot  g_GlowSnapReplica[TR_GLOW_MAX_REPLICAS];
 
 int g_iGlowNextThrowGen;
-int g_iGlowLiveProxies;
-int g_iGlowPeakProxies;
-int g_iGlowOverflowCount;
-int g_iGlowTraceIgnoreSubject;
-int g_iGlowTraceIgnoreViewer;
 
-// 原版 AI Tank 真实投石目标只读观测状态（TankAttack::ThrowRockHelper +0x34，严格绑定投石代次）
+// 诊断兼容计数器：完全弃用跟模代理后，在用/峰值代理数恒为 0
+int g_iGlowLiveProxies = 0;
+int g_iGlowPeakProxies = 0;
+int g_iGlowOverflowCount = 0;
+
+// 原版 AI Tank 真实投石目标只读观测状态（TankAttack::ThrowRockHelper +0x34 & 可选 TankAttack::OnContact +0x34）
 DynamicDetour g_hGlowThrowHelperDetour;
+DynamicDetour g_hGlowAttackContactDetour;
 bool g_bGlowNativeTargetReady;
+bool g_bGlowContactHookReady;
 bool g_bGlowPendingOsRetry;
 int  g_iGlowNativeTargetOffset = -1;
 char g_sGlowNativeStatus[160] = "未初始化";
@@ -109,7 +99,13 @@ int   g_iGlowObservedRawHandle[MAXPLAYERS + 1];
 int   g_iGlowObservedTargetUid[MAXPLAYERS + 1];
 float g_fGlowObservedTime[MAXPLAYERS + 1];
 
-// 同步调用栈交接槽（仅在 ThrowRockHelper Pre..Post 执行期间有效）
+// 同帧/紧邻帧 NextBot 决策窗口缓存（消除阶段 2 ThrowRockHelper 早于阶段 5 CThrow 激活造成的 4~5 ticks 起手空白）
+int   g_iGlowRecentTankUid[MAXPLAYERS + 1];
+int   g_iGlowRecentRawHandle[MAXPLAYERS + 1];
+int   g_iGlowRecentTargetUid[MAXPLAYERS + 1];
+float g_fGlowRecentTime[MAXPLAYERS + 1];
+
+// 同步调用栈交接槽（仅在 ThrowRockHelper Pre..Post 执行期间有效，供 tr_bait_rock.inc 等同步读取）
 int   g_iGlowInHelperTank;
 int   g_iGlowInHelperTankUid;
 int   g_iGlowInHelperRaw = -1;
@@ -117,20 +113,22 @@ int   g_iGlowInHelperTargetUid;
 
 int   g_iStatGlowNativeReads;
 int   g_iStatGlowNativeLockHits;
+int   g_iStatGlowSwitchHits;
 
 int TR_Glow_AllocThrowGen()
 {
     return ++g_iGlowNextThrowGen;
 }
 
-#define TR_GLOW_NATIVE_TARGET_EXPECTED_OFF  0x34
-#define TR_GLOW_NATIVE_READ_REL_EXPECTED    0xD8
-#define TR_GLOW_NATIVE_OBS_TTL              0.60
-
 // 原版真实投石目标路径是否已通过严格平台+构建+入口字节校验并启用
 stock bool TR_Glow_IsNativeTargetPathEnabled()
 {
     return g_bGlowNativeTargetReady;
+}
+
+bool TR_RockGlowEnabled()
+{
+    return TR_IsTankRunCoop() && g_cvRockTargetGlow != null && g_cvRockTargetGlow.BoolValue;
 }
 
 bool TR_Glow_VerifyCodeBytes(Address baseAddr, int relOffset, const int[] expected, int count, int &mismatchOff, int &expectedByte, int &actualByte)
@@ -201,7 +199,150 @@ int TR_Glow_DecodeSurvivorHandle(int rawHandle, int &outEntIdx, int &outSerial)
     return entIdx;
 }
 
-void TR_Glow_ClearNativeObservation(int tank)
+// ---------------------------------------------------------------- 真实 Tank 本体发光属性快照与安全读写
+// 硬性安全门：仅允许读写存活 AI Tank（team==3, zombieClass==8）或有效补位 Tank 实体，100% 绝不触碰任何生还者（team==2）
+bool TR_Glow_CanDriveSubject(int entity, bool isReplica)
+{
+    if (!TR_IsMapRunning() || entity <= 0 || !IsValidEntity(entity))
+    {
+        return false;
+    }
+    if (!isReplica)
+    {
+        if (entity < 1 || entity > MaxClients || !TR_IsAiTank(entity))
+        {
+            return false;
+        }
+        if (GetClientTeam(entity) != 3)
+        {
+            return false;
+        }
+    }
+    else
+    {
+        if (entity <= MaxClients)
+        {
+            return false;
+        }
+        if (HasEntProp(entity, Prop_Data, "m_takedamage") && GetEntProp(entity, Prop_Data, "m_takedamage", 1) == 0)
+        {
+            return false;
+        }
+        if (HasEntProp(entity, Prop_Data, "m_iHealth") && GetEntProp(entity, Prop_Data, "m_iHealth") <= 0)
+        {
+            return false;
+        }
+    }
+    return HasEntProp(entity, Prop_Send, "m_iGlowType")
+        && HasEntProp(entity, Prop_Send, "m_glowColorOverride")
+        && HasEntProp(entity, Prop_Send, "m_nGlowRange")
+        && HasEntProp(entity, Prop_Send, "m_nGlowRangeMin");
+}
+
+// 恢复快照时的实体校验：允许对刚死亡但仍处于 team==3 的 Tank 尸体归零恢复，但若槽位已变为生还者（team==2）则严禁触碰
+bool TR_Glow_CanRestoreSubject(int entity, bool isReplica)
+{
+    if (entity <= 0 || !IsValidEntity(entity))
+    {
+        return false;
+    }
+    if (!isReplica)
+    {
+        if (entity < 1 || entity > MaxClients || !IsClientInGame(entity))
+        {
+            return false;
+        }
+        if (GetClientTeam(entity) != 3)
+        {
+            return false;
+        }
+    }
+    else if (entity <= MaxClients)
+    {
+        return false;
+    }
+    return HasEntProp(entity, Prop_Send, "m_iGlowType")
+        && HasEntProp(entity, Prop_Send, "m_glowColorOverride")
+        && HasEntProp(entity, Prop_Send, "m_nGlowRange")
+        && HasEntProp(entity, Prop_Send, "m_nGlowRangeMin");
+}
+
+void TR_Glow_EnsureSnapshot(TR_GlowSnapshot snap, int entity)
+{
+    int ref = EntIndexToEntRef(entity);
+    if (snap.captured && snap.entRef == ref)
+    {
+        return;
+    }
+    snap.origType = GetEntProp(entity, Prop_Send, "m_iGlowType");
+    snap.origColor = GetEntProp(entity, Prop_Send, "m_glowColorOverride");
+    snap.origRange = GetEntProp(entity, Prop_Send, "m_nGlowRange");
+    snap.origRangeMin = GetEntProp(entity, Prop_Send, "m_nGlowRangeMin");
+    snap.origFlashing = HasEntProp(entity, Prop_Send, "m_bFlashing") ? GetEntProp(entity, Prop_Send, "m_bFlashing") : 0;
+
+    snap.lastType = snap.origType;
+    snap.lastColor = snap.origColor;
+    snap.lastRange = snap.origRange;
+    snap.lastRangeMin = snap.origRangeMin;
+    snap.lastFlashing = snap.origFlashing;
+    snap.entRef = ref;
+    snap.captured = true;
+}
+
+void TR_Glow_ApplyProps(TR_GlowSnapshot snap, int entity, int glowType, int color, int range, int rangeMin, int flashing)
+{
+    TR_Glow_EnsureSnapshot(snap, entity);
+    if (snap.lastType != glowType || GetEntProp(entity, Prop_Send, "m_iGlowType") != glowType)
+    {
+        SetEntProp(entity, Prop_Send, "m_iGlowType", glowType);
+        snap.lastType = glowType;
+    }
+    if (snap.lastColor != color || GetEntProp(entity, Prop_Send, "m_glowColorOverride") != color)
+    {
+        SetEntProp(entity, Prop_Send, "m_glowColorOverride", color);
+        snap.lastColor = color;
+    }
+    if (snap.lastRange != range || GetEntProp(entity, Prop_Send, "m_nGlowRange") != range)
+    {
+        SetEntProp(entity, Prop_Send, "m_nGlowRange", range);
+        snap.lastRange = range;
+    }
+    if (snap.lastRangeMin != rangeMin || GetEntProp(entity, Prop_Send, "m_nGlowRangeMin") != rangeMin)
+    {
+        SetEntProp(entity, Prop_Send, "m_nGlowRangeMin", rangeMin);
+        snap.lastRangeMin = rangeMin;
+    }
+    if (HasEntProp(entity, Prop_Send, "m_bFlashing")
+        && (snap.lastFlashing != flashing || GetEntProp(entity, Prop_Send, "m_bFlashing") != flashing))
+    {
+        SetEntProp(entity, Prop_Send, "m_bFlashing", flashing);
+        snap.lastFlashing = flashing;
+    }
+}
+
+void TR_Glow_RestoreSnapshot(TR_GlowSnapshot snap, bool isReplica)
+{
+    if (snap.captured && snap.entRef != 0 && snap.entRef != INVALID_ENT_REFERENCE)
+    {
+        int ent = EntRefToEntIndex(snap.entRef);
+        if (ent != INVALID_ENT_REFERENCE && TR_Glow_CanRestoreSubject(ent, isReplica))
+        {
+            SetEntProp(ent, Prop_Send, "m_iGlowType", snap.origType);
+            SetEntProp(ent, Prop_Send, "m_glowColorOverride", snap.origColor);
+            SetEntProp(ent, Prop_Send, "m_nGlowRange", snap.origRange);
+            SetEntProp(ent, Prop_Send, "m_nGlowRangeMin", snap.origRangeMin);
+            if (HasEntProp(ent, Prop_Send, "m_bFlashing"))
+            {
+                SetEntProp(ent, Prop_Send, "m_bFlashing", snap.origFlashing);
+            }
+        }
+    }
+    TR_GlowSnapshot empty;
+    snap = empty;
+}
+
+// ---------------------------------------------------------------- 原版 ThrowRockHelper + OnContact 只读观测
+void TR_Glow_ClearNativeObservation(int tank, bool clearRecent = true)
 {
     if (tank < 1 || tank > MaxClients)
     {
@@ -212,6 +353,13 @@ void TR_Glow_ClearNativeObservation(int tank)
     g_iGlowObservedRawHandle[tank] = -1;
     g_iGlowObservedTargetUid[tank] = 0;
     g_fGlowObservedTime[tank] = 0.0;
+    if (clearRecent)
+    {
+        g_iGlowRecentTankUid[tank] = 0;
+        g_iGlowRecentRawHandle[tank] = -1;
+        g_iGlowRecentTargetUid[tank] = 0;
+        g_fGlowRecentTime[tank] = 0.0;
+    }
     if (g_iGlowInHelperTank == tank)
     {
         g_iGlowInHelperTank = 0;
@@ -224,6 +372,7 @@ void TR_Glow_ClearNativeObservation(int tank)
 void TR_Glow_InstallNativeTargetDetour()
 {
     g_bGlowNativeTargetReady = false;
+    g_bGlowContactHookReady = false;
     g_bGlowPendingOsRetry = false;
     g_iGlowNativeTargetOffset = -1;
 
@@ -251,7 +400,7 @@ void TR_Glow_InstallNativeTargetDetour()
         return;
     }
 
-    // 3) 加载独立 gamedata/tankrun_rocktarget.txt（先检查文件存在性，并使用不抛异常的 LoadGameConfigFile）
+    // 3) 加载独立 gamedata/tankrun_rocktarget.txt
     char gdPath[PLATFORM_MAX_PATH];
     BuildPath(Path_SM, gdPath, sizeof(gdPath), "gamedata/tankrun_rocktarget.txt");
     if (!FileExists(gdPath))
@@ -270,6 +419,7 @@ void TR_Glow_InstallNativeTargetDetour()
     }
 
     Address fnAddr = gd.GetMemSig("TankRun::TankAttack::ThrowRockHelper");
+    Address fnContactAddr = gd.GetMemSig("TankRun::TankAttack::OnContact");
     int targetOff = gd.GetOffset("TankAttack::m_hTarget");
     int readRel = gd.GetOffset("TankAttack::ThrowRockHelper_ReadTargetRel");
     delete gd;
@@ -288,7 +438,7 @@ void TR_Glow_InstallNativeTargetDetour()
         return;
     }
 
-    // 4) 安装 detour 前执行只读入口与关键特征指令字节校验（绑定已实证 PatchVersion=2.2.4.3 Windows server.dll）
+    // 4) 安装 ThrowRockHelper detour 前执行只读入口与关键特征指令字节校验
     static const int sigEntry[]      = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x3C };
     static const int sigPrologue[]   = { 0x83, 0x78, 0x30, 0x00, 0x57, 0x8B, 0xF9, 0x89, 0x7D, 0xFC };
     static const int sigAbility[]    = { 0x8B, 0x5D, 0x08, 0x8B, 0x83, 0xD0, 0x30, 0x00, 0x00, 0x83, 0xF8, 0xFF };
@@ -332,21 +482,59 @@ void TR_Glow_InstallNativeTargetDetour()
         return;
     }
 
+    // 6) 可选安装 TankAttack::OnContact Post detour：当微秒捕获物理接触抢仇恨写 [TankAttack + 0x34]
+    if (fnContactAddr != Address_Null)
+    {
+        static const int sigContactEntry[] = { 0x55, 0x8B, 0xEC, 0x53, 0x57, 0x8B, 0x7D, 0x10, 0x8B, 0xD9 };
+        int sigContactWrite[3]             = { 0x89, 0x4B, 0x34 };
+        sigContactWrite[2] = targetOff & 0xFF;
+        int cBad = 0, cExp = 0, cAct = 0;
+        if (TR_Glow_VerifyCodeBytes(fnContactAddr, 0x00, sigContactEntry, sizeof(sigContactEntry), cBad, cExp, cAct)
+            && TR_Glow_VerifyCodeBytes(fnContactAddr, TR_GLOW_CONTACT_WRITE_REL_EXPECTED, sigContactWrite, sizeof(sigContactWrite), cBad, cExp, cAct))
+        {
+            g_hGlowAttackContactDetour = new DynamicDetour(fnContactAddr, CallConv_THISCALL, ReturnType_Int, ThisPointer_Address);
+            if (g_hGlowAttackContactDetour != null)
+            {
+                g_hGlowAttackContactDetour.AddParam(HookParamType_Int);
+                g_hGlowAttackContactDetour.AddParam(HookParamType_CBaseEntity);
+                g_hGlowAttackContactDetour.AddParam(HookParamType_CBaseEntity);
+                g_hGlowAttackContactDetour.AddParam(HookParamType_Int);
+                if (g_hGlowAttackContactDetour.Enable(Hook_Post, TR_Glow_DetourAttackContactPost))
+                {
+                    g_bGlowContactHookReady = true;
+                }
+                else
+                {
+                    delete g_hGlowAttackContactDetour;
+                    g_hGlowAttackContactDetour = null;
+                }
+            }
+        }
+    }
+
     g_iGlowNativeTargetOffset = targetOff;
     g_bGlowNativeTargetReady = true;
     Format(g_sGlowNativeStatus, sizeof(g_sGlowNativeStatus),
-        "已启用（ThrowRockHelper 只读 Pre/Post detour，m_hTarget=+0x%02X 字节校验通过）", targetOff);
+        "已启用（ThrowRockHelper%s，m_hTarget=+0x%02X 字节校验通过）",
+        g_bGlowContactHookReady ? "+OnContact" : "", targetOff);
     TR_Log("仇恨提示原版路径：%s", g_sGlowNativeStatus);
 }
 
 void TR_Glow_UninstallNativeTargetDetour()
 {
     g_bGlowNativeTargetReady = false;
+    g_bGlowContactHookReady = false;
     g_iGlowNativeTargetOffset = -1;
     g_iGlowInHelperTank = 0;
     g_iGlowInHelperTankUid = 0;
     g_iGlowInHelperRaw = -1;
     g_iGlowInHelperTargetUid = 0;
+    if (g_hGlowAttackContactDetour != null)
+    {
+        g_hGlowAttackContactDetour.Disable(Hook_Post, TR_Glow_DetourAttackContactPost);
+        delete g_hGlowAttackContactDetour;
+        g_hGlowAttackContactDetour = null;
+    }
     if (g_hGlowThrowHelperDetour != null)
     {
         g_hGlowThrowHelperDetour.Disable(Hook_Pre, TR_Glow_DetourThrowRockHelperPre);
@@ -356,9 +544,54 @@ void TR_Glow_UninstallNativeTargetDetour()
     }
 }
 
+void TR_Glow_RecordTargetObservation(int tank, int rawHandle, const char[] sourceTag)
+{
+    int entIdx = -1, serial = 0;
+    int surv = TR_Glow_DecodeSurvivorHandle(rawHandle, entIdx, serial);
+    int uid = (surv > 0) ? GetClientUserId(surv) : 0;
+    int tankUid = GetClientUserId(tank);
+    float now = GetGameTime();
+    g_iStatGlowNativeReads++;
+
+    // 骗饼观测与仇恨描边开关完全解耦：只要只读路径就绪即实时投喂当前观测（含失效清零）
+    TR_BaitRockObserve(tank, surv);
+
+    // 写入同帧/短窗决策缓存（即使 CThrow 在本 tick 阶段 5 才激活，也能在 BeginNativeThrow 当 tick 零延迟命中）
+    g_iGlowRecentTankUid[tank] = tankUid;
+    g_iGlowRecentRawHandle[tank] = rawHandle;
+    g_iGlowRecentTargetUid[tank] = uid;
+    g_fGlowRecentTime[tank] = now;
+
+    if (g_iGlowActiveThrowGen[tank] > 0 && g_iGlowActiveThrowTankUid[tank] == tankUid
+        && TR_Glow_IsNativeRockLockActive(tank))
+    {
+        int prevUid = g_iGlowObservedTargetUid[tank];
+        int prevRaw = g_iGlowObservedRawHandle[tank];
+        g_iGlowObservedThrowGen[tank] = g_iGlowActiveThrowGen[tank];
+        g_iGlowObservedTankUid[tank] = tankUid;
+        g_iGlowObservedRawHandle[tank] = rawHandle;
+        g_iGlowObservedTargetUid[tank] = uid;
+        g_fGlowObservedTime[tank] = now;
+
+        if (TR_RockGlowEnabled())
+        {
+            if (prevUid != uid || g_GlowNativeTank[tank].targetUid != uid)
+            {
+                g_iStatGlowNativeLockHits++;
+                TR_LogEvent("仇恨描边原版观测（%s）：Tank#%d gen=%d raw=0x%08X (idx=%d ser=%d) -> surv=#%d uid=%d (prevRaw=0x%08X prevUid=%d)",
+                    sourceTag, tank, g_iGlowActiveThrowGen[tank], rawHandle, entIdx, serial, surv, uid, prevRaw, prevUid);
+            }
+            TR_Glow_UpdateNativeTank(tank);
+        }
+    }
+    else if (g_GlowNativeTank[tank].targetUid != 0 || g_iGlowActiveThrowGen[tank] != 0)
+    {
+        TR_Glow_EndNativeThrow(tank);
+    }
+}
+
 public MRESReturn TR_Glow_DetourThrowRockHelperPre(Address pTankAttack, DHookParam hParams)
 {
-    // 严格只读观察：绝不修改参数、返回值或引擎内存
     if (!g_bGlowNativeTargetReady || pTankAttack == Address_Null || g_iGlowNativeTargetOffset != TR_GLOW_NATIVE_TARGET_EXPECTED_OFF)
     {
         return MRES_Ignored;
@@ -367,7 +600,6 @@ public MRESReturn TR_Glow_DetourThrowRockHelperPre(Address pTankAttack, DHookPar
     {
         return MRES_Ignored;
     }
-    // 仇恨提示与骗饼处死彼此完全解耦：仅当两者均关闭时才跳过只读观察
     if (!TR_RockGlowEnabled() && !TR_BaitRockEnabled())
     {
         return MRES_Ignored;
@@ -384,44 +616,14 @@ public MRESReturn TR_Glow_DetourThrowRockHelperPre(Address pTankAttack, DHookPar
     int surv = TR_Glow_DecodeSurvivorHandle(rawHandle, entIdx, serial);
     int uid = (surv > 0) ? GetClientUserId(surv) : 0;
     int tankUid = GetClientUserId(tank);
-    g_iStatGlowNativeReads++;
 
-    // 骗饼观测与仇恨描边开关完全解耦：只要 ThrowRockHelper 只读路径就绪即实时投喂当前观测（含失效清零）
-    TR_BaitRockObserve(tank, surv);
-
-    // 记录同步调用栈上下文（仅本次 ThrowRockHelper Pre..Post 内有效）
+    // 记录同步调用栈上下文（供 Pre..Post 内调用方读取）
     g_iGlowInHelperTank = tank;
     g_iGlowInHelperTankUid = tankUid;
     g_iGlowInHelperRaw = rawHandle;
     g_iGlowInHelperTargetUid = uid;
 
-    // 仅当该 Tank 正处于已激活的投石代次内时，才写入代次绑定观测，绝不跨投石预存旧观测
-    if (g_iGlowActiveThrowGen[tank] > 0 && g_iGlowActiveThrowTankUid[tank] == tankUid
-        && TR_Glow_IsNativeRockLockActive(tank))
-    {
-        int prevUid = g_iGlowObservedTargetUid[tank];
-        int prevRaw = g_iGlowObservedRawHandle[tank];
-        g_iGlowObservedThrowGen[tank] = g_iGlowActiveThrowGen[tank];
-        g_iGlowObservedTankUid[tank] = tankUid;
-        g_iGlowObservedRawHandle[tank] = rawHandle;
-        g_iGlowObservedTargetUid[tank] = uid;
-        g_fGlowObservedTime[tank] = GetGameTime();
-
-        if (TR_RockGlowEnabled())
-        {
-            if (prevUid != uid || g_GlowNativeTank[tank].targetUid != uid)
-            {
-                g_iStatGlowNativeLockHits++;
-                TR_LogEvent("仇恨提示原版观测（ThrowRockHelper）：Tank#%d gen=%d raw=0x%08X (idx=%d ser=%d) -> surv=#%d uid=%d (prevRaw=0x%08X prevUid=%d)",
-                    tank, g_iGlowActiveThrowGen[tank], rawHandle, entIdx, serial, surv, uid, prevRaw, prevUid);
-            }
-            TR_Glow_UpdateNativeTank(tank);
-        }
-    }
-    else if (g_GlowNativeTank[tank].targetUid != 0 || g_iGlowActiveThrowGen[tank] != 0)
-    {
-        TR_Glow_EndNativeThrow(tank);
-    }
+    TR_Glow_RecordTargetObservation(tank, rawHandle, "ThrowRockHelper");
     return MRES_Ignored;
 }
 
@@ -435,6 +637,43 @@ public MRESReturn TR_Glow_DetourThrowRockHelperPost(Address pTankAttack, DHookPa
     return MRES_Ignored;
 }
 
+public MRESReturn TR_Glow_DetourAttackContactPost(Address pTankAttack, DHookReturn hReturn, DHookParam hParams)
+{
+    #pragma unused hReturn
+    if (!g_bGlowNativeTargetReady || pTankAttack == Address_Null || g_iGlowNativeTargetOffset != TR_GLOW_NATIVE_TARGET_EXPECTED_OFF)
+    {
+        return MRES_Ignored;
+    }
+    if (!TR_FeatureEnabled() || g_bRoundEnded)
+    {
+        return MRES_Ignored;
+    }
+    if (!TR_RockGlowEnabled() && !TR_BaitRockEnabled())
+    {
+        return MRES_Ignored;
+    }
+    if (hParams.IsNull(2) || hParams.IsNull(3))
+    {
+        return MRES_Ignored;
+    }
+
+    int tank = hParams.Get(2);
+    int other = hParams.Get(3);
+    if (tank < 1 || tank > MaxClients || !TR_IsAiTank(tank))
+    {
+        return MRES_Ignored;
+    }
+    // 仅在接触对象为在场生还者时读取接触后 [TankAttack + 0x34]，当帧捕获物理碰撞转锁
+    if (other < 1 || other > MaxClients || !TR_IsSurvivor(other))
+    {
+        return MRES_Ignored;
+    }
+
+    int rawHandle = LoadFromAddress(pTankAttack + view_as<Address>(g_iGlowNativeTargetOffset), NumberType_Int32);
+    TR_Glow_RecordTargetObservation(tank, rawHandle, "OnContact");
+    return MRES_Ignored;
+}
+
 bool TR_Glow_IsNativeRockLockActive(int tank)
 {
     if (tank < 1 || tank > MaxClients || !TR_IsAiTank(tank))
@@ -445,8 +684,25 @@ bool TR_Glow_IsNativeRockLockActive(int tank)
     {
         return false;
     }
+    if (TR_IsTankStaggering(tank))
+    {
+        return false;
+    }
+    // 帧级动作序列校验：一旦进入原版投石序列 48..51 后中途脱离该序列（如切拳、攀爬、落地打断），当帧立即终止锁定
+    if (HasEntProp(tank, Prop_Send, "m_nSequence"))
+    {
+        int seq = GetEntProp(tank, Prop_Send, "m_nSequence");
+        if (seq >= 48 && seq <= 51)
+        {
+            g_GlowNativeTank[tank].sawThrowSeq = true;
+        }
+        else if (g_GlowNativeTank[tank].sawThrowSeq)
+        {
+            return false;
+        }
+    }
+
     float now = GetGameTime();
-    // 仅于已确认的投石锁定段显示（CThrow 触发 PLAYERANIMEVENT_ROCK_THROW 后至离手/动画中断/取消/超时）
     if (g_fTankPendingActivation[tank] > 0.0 && (now - g_fTankPendingActivation[tank]) <= TR_ROCK_WINDUP_LIMIT)
     {
         return true;
@@ -470,7 +726,6 @@ int TR_Glow_GetVerifiedNativeRockTarget(int tank)
     {
         return 0;
     }
-    // 严格要求观测与当前投石代次及当前 Tank userid 完全匹配，杜绝跨投石/跨接管复用旧观测
     if (g_iGlowObservedThrowGen[tank] != activeGen || g_iGlowObservedTankUid[tank] != tankUid)
     {
         return 0;
@@ -492,7 +747,7 @@ int TR_Glow_GetVerifiedNativeRockTarget(int tank)
     return uid;
 }
 
-// 开始一次新的原版投石代次：先彻底清理旧代次与旧观测，仅当当前同步处于该 Tank 的 ThrowRockHelper 调用栈内时采纳即时目标
+// 开始一次新的原版投石代次：采纳同 tick/紧邻 AI 决策周期的已校验目标，实现起手 0-tick 当帧点亮本体描边
 void TR_Glow_BeginNativeThrow(int tank)
 {
     if (tank < 1 || tank > MaxClients || !TR_IsAiTank(tank))
@@ -500,34 +755,68 @@ void TR_Glow_BeginNativeThrow(int tank)
         return;
     }
     int tankUid = GetClientUserId(tank);
-    bool hasSyncObs = (g_iGlowInHelperTank == tank && g_iGlowInHelperTankUid == tankUid && g_iGlowInHelperTargetUid > 0);
-    int syncRaw = g_iGlowInHelperRaw;
-    int syncTargetUid = g_iGlowInHelperTargetUid;
+    float now = GetGameTime();
 
-    TR_Glow_ClearTankState(g_GlowNativeTank[tank]);
-    g_iGlowObservedThrowGen[tank] = 0;
-    g_iGlowObservedTankUid[tank] = 0;
-    g_iGlowObservedRawHandle[tank] = -1;
-    g_iGlowObservedTargetUid[tank] = 0;
-    g_fGlowObservedTime[tank] = 0.0;
+    bool hasInitialObs = false;
+    int initRaw = -1;
+    int initTargetUid = 0;
+
+    if (g_iGlowInHelperTank == tank && g_iGlowInHelperTankUid == tankUid && g_iGlowInHelperTargetUid > 0)
+    {
+        hasInitialObs = true;
+        initRaw = g_iGlowInHelperRaw;
+        initTargetUid = g_iGlowInHelperTargetUid;
+    }
+    else if (g_iGlowRecentTankUid[tank] == tankUid && g_iGlowRecentTargetUid[tank] > 0
+        && g_fGlowRecentTime[tank] > 0.0 && (now - g_fGlowRecentTime[tank]) <= TR_GLOW_RECENT_HELPER_TTL)
+    {
+        int surv = GetClientOfUserId(g_iGlowRecentTargetUid[tank]);
+        if (TR_IsSurvivor(surv))
+        {
+            hasInitialObs = true;
+            initRaw = g_iGlowRecentRawHandle[tank];
+            initTargetUid = g_iGlowRecentTargetUid[tank];
+        }
+    }
+
+    TR_Glow_ClearTankState(g_GlowNativeTank[tank], g_GlowSnapNative[tank], false);
+    TR_Glow_ClearNativeObservation(tank, false);
 
     int newGen = TR_Glow_AllocThrowGen();
     g_iGlowActiveThrowGen[tank] = newGen;
     g_iGlowActiveThrowTankUid[tank] = tankUid;
 
-    if (hasSyncObs)
+    if (HasEntProp(tank, Prop_Send, "m_nSequence"))
+    {
+        int seq = GetEntProp(tank, Prop_Send, "m_nSequence");
+        g_GlowNativeTank[tank].sawThrowSeq = (seq >= 48 && seq <= 51);
+    }
+
+    if (hasInitialObs)
     {
         g_iGlowObservedThrowGen[tank] = newGen;
         g_iGlowObservedTankUid[tank] = tankUid;
-        g_iGlowObservedRawHandle[tank] = syncRaw;
-        g_iGlowObservedTargetUid[tank] = syncTargetUid;
-        g_fGlowObservedTime[tank] = GetGameTime();
+        g_iGlowObservedRawHandle[tank] = initRaw;
+        g_iGlowObservedTargetUid[tank] = initTargetUid;
+        g_fGlowObservedTime[tank] = now;
+        // 若骗饼模块在同帧稍早调用 TR_BaitRockNativeWindup 时未在同步栈内，补喂同 tick 已验证初始目标
+        int initSurv = GetClientOfUserId(initTargetUid);
+        if (TR_IsSurvivor(initSurv))
+        {
+            TR_BaitRockObserve(tank, initSurv);
+        }
+        if (TR_RockGlowEnabled())
+        {
+            g_iStatGlowNativeLockHits++;
+            TR_LogEvent("仇恨描边起手当帧锁定：Tank#%d gen=%d raw=0x%08X -> uid=%d",
+                tank, newGen, initRaw, initTargetUid);
+        }
     }
 
     TR_Glow_UpdateNativeTank(tank);
 }
 
-// 结束当前原版投石代次：立即销毁代理、失效代次并清空全部观测，杜绝任何跨投石/接管残留
+// 结束当前原版投石代次：当帧立即精确恢复 Tank 本体原有发光属性快照并清空全部观测
 void TR_Glow_EndNativeThrow(int tank)
 {
     if (tank < 1 || tank > MaxClients)
@@ -536,613 +825,29 @@ void TR_Glow_EndNativeThrow(int tank)
     }
     g_iGlowActiveThrowGen[tank] = 0;
     g_iGlowActiveThrowTankUid[tank] = 0;
-    TR_Glow_ClearNativeObservation(tank);
-    TR_Glow_ClearTankState(g_GlowNativeTank[tank]);
+    TR_Glow_ClearNativeObservation(tank, true);
+    TR_Glow_ClearTankState(g_GlowNativeTank[tank], g_GlowSnapNative[tank], false);
 }
 
-bool TR_RockGlowEnabled()
+// ---------------------------------------------------------------- 单只 Tank 本体锁定与发光驱动（通用原版/补位）
+void TR_Glow_ClearTankState(TR_GlowTankState state, TR_GlowSnapshot snap, bool isReplica)
 {
-    return TR_IsTankRunCoop() && g_cvRockTargetGlow != null && g_cvRockTargetGlow.BoolValue;
+    TR_Glow_RestoreSnapshot(snap, isReplica);
+    TR_GlowTankState empty;
+    state = empty;
 }
 
-// ---------------------------------------------------------------- 代理元数据表（O(1) 实体映射）
-void TR_Glow_ResetEntMap()
+void TR_Glow_SetTankLockState(TR_GlowTankState state, TR_GlowSnapshot snap, int subjectEnt, int newTargetUid, int throwGen, bool isReplica)
 {
-    for (int e = 0; e < TR_GLOW_MAX_EDICTS; e++)
-    {
-        g_iGlowEntToMeta[e] = -1;
-    }
-}
-
-int TR_Glow_FindProxyMetaByEntity(int entity)
-{
-    if (entity <= MaxClients || entity >= TR_GLOW_MAX_EDICTS)
-    {
-        return -1;
-    }
-    int idx = g_iGlowEntToMeta[entity];
-    if (idx >= 0 && idx < TR_GLOW_MAX_PROXY_SLOTS
-        && g_GlowProxies[idx].role != TR_GLOW_ROLE_NONE
-        && g_GlowProxies[idx].entRef == EntIndexToEntRef(entity))
-    {
-        return idx;
-    }
-    return -1;
-}
-
-int TR_Glow_AllocProxyMeta()
-{
-    for (int i = 0; i < TR_GLOW_MAX_PROXY_SLOTS; i++)
-    {
-        if (g_GlowProxies[i].role == TR_GLOW_ROLE_NONE)
-        {
-            return i;
-        }
-    }
-    return -1;
-}
-
-void TR_Glow_ClearProxyMetaSlot(int idx)
-{
-    if (idx < 0 || idx >= TR_GLOW_MAX_PROXY_SLOTS)
-    {
-        return;
-    }
-    int ent = EntRefToEntIndex(g_GlowProxies[idx].entRef);
-    if (ent > MaxClients && ent < TR_GLOW_MAX_EDICTS && g_iGlowEntToMeta[ent] == idx)
-    {
-        g_iGlowEntToMeta[ent] = -1;
-    }
-    if (g_GlowProxies[idx].role != TR_GLOW_ROLE_NONE)
-    {
-        g_iGlowLiveProxies--;
-        if (g_iGlowLiveProxies < 0)
-        {
-            g_iGlowLiveProxies = 0;
-        }
-    }
-    TR_GlowProxyMeta empty;
-    empty.replicaSlot = -1;
-    g_GlowProxies[idx] = empty;
-}
-
-void TR_Glow_DestroyProxyRef(int &proxyRef)
-{
-    if (proxyRef == 0 || proxyRef == INVALID_ENT_REFERENCE)
-    {
-        proxyRef = 0;
-        return;
-    }
-    int ent = EntRefToEntIndex(proxyRef);
-    for (int i = 0; i < TR_GLOW_MAX_PROXY_SLOTS; i++)
-    {
-        if (g_GlowProxies[i].role != TR_GLOW_ROLE_NONE && g_GlowProxies[i].entRef == proxyRef)
-        {
-            TR_Glow_ClearProxyMetaSlot(i);
-            break;
-        }
-    }
-    proxyRef = 0;
-    if (ent > MaxClients && IsValidEntity(ent))
-    {
-        SDKUnhook(ent, SDKHook_SetTransmit, TR_Glow_OnTransmit);
-        RemoveEntity(ent);
-    }
-}
-
-void TR_Glow_OnEntityDestroyed(int entity)
-{
-    if (entity <= MaxClients)
-    {
-        return;
-    }
-    int idx = TR_Glow_FindProxyMetaByEntity(entity);
-    if (idx >= 0)
-    {
-        TR_Glow_ClearProxyMetaSlot(idx);
-    }
-}
-
-// ---------------------------------------------------------------- 跟模代理创建（绝不改写真实主体 glow 属性）
-int TR_Glow_CreateProxy(int subject, int role, int targetUid, int colorSlot, int colorOverride, int throwGen, int replicaSlot = -1)
-{
-    if (!TR_IsMapRunning() || subject <= 0 || !IsValidEntity(subject))
-    {
-        return 0;
-    }
-    int metaIdx = TR_Glow_AllocProxyMeta();
-    if (metaIdx < 0)
-    {
-        return 0;
-    }
-
-    char model[PLATFORM_MAX_PATH];
-    model[0] = '\0';
-    if (HasEntProp(subject, Prop_Data, "m_ModelName"))
-    {
-        GetEntPropString(subject, Prop_Data, "m_ModelName", model, sizeof(model));
-    }
-    if (model[0] == '\0')
-    {
-        return 0;
-    }
-
-    int proxy = CreateEntityByName("prop_dynamic_override");
-    if (proxy <= MaxClients || !IsValidEntity(proxy))
-    {
-        return 0;
-    }
-
-    float origin[3], angles[3];
-    if (subject <= MaxClients)
-    {
-        GetClientAbsOrigin(subject, origin);
-        GetClientAbsAngles(subject, angles);
-    }
-    else
-    {
-        GetEntPropVector(subject, Prop_Data, "m_vecAbsOrigin", origin);
-        GetEntPropVector(subject, Prop_Data, "m_angAbsRotation", angles);
-    }
-
-    DispatchKeyValue(proxy, "model", model);
-    DispatchKeyValue(proxy, "solid", "0");
-    DispatchKeyValue(proxy, "disableshadows", "1");
-    DispatchKeyValue(proxy, "disablereceiveshadows", "1");
-    DispatchKeyValue(proxy, "DisableBoneFollowers", "1");
-    DispatchKeyValue(proxy, "targetname", "tankrun_glow_proxy");
-    TeleportEntity(proxy, origin, angles, NULL_VECTOR);
-
-    if (!DispatchSpawn(proxy))
-    {
-        RemoveEntity(proxy);
-        return 0;
-    }
-    ActivateEntity(proxy);
-
-    // 绑定父实体并启用骨骼合并，仅影响代理实体自身
-    SetVariantString("!activator");
-    if (!AcceptEntityInput(proxy, "SetParent", subject, proxy))
-    {
-        RemoveEntity(proxy);
-        return 0;
-    }
-
-    // EF_BONEMERGE (1) | EF_NOSHADOW (16) | EF_NORECEIVESHADOW (64) | EF_PARENT_ANIMATES (512)
-    SetEntProp(proxy, Prop_Send, "m_fEffects", (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9));
-    // 严格非碰撞，避免阻挡子弹/石头/导航 trace
-    if (HasEntProp(proxy, Prop_Send, "m_nSolidType"))
-    {
-        SetEntProp(proxy, Prop_Send, "m_nSolidType", 0);
-    }
-    if (HasEntProp(proxy, Prop_Send, "m_usSolidFlags"))
-    {
-        SetEntProp(proxy, Prop_Send, "m_usSolidFlags", 4);
-    }
-    if (HasEntProp(proxy, Prop_Data, "m_CollisionGroup"))
-    {
-        SetEntProp(proxy, Prop_Data, "m_CollisionGroup", 11);
-    }
-
-    // 隐藏代理自身重复网格，仅通过代理呈现描边（原主体 m_iGlowType/m_glowColorOverride 绝不触碰）
-    SetEntityRenderMode(proxy, RENDER_TRANSCOLOR);
-    SetEntityRenderColor(proxy, 255, 255, 255, 0);
-
-    // 故意不设置 FL_EDICT_ALWAYS，遵循引擎 PVS 裁剪；配合 SetTransmit 实时零正缓存全包络保守可见门阻断遮挡泄露
-    SetEntProp(proxy, Prop_Send, "m_iGlowType", 3);
-    SetEntProp(proxy, Prop_Send, "m_glowColorOverride", colorOverride);
-    SetEntProp(proxy, Prop_Send, "m_nGlowRange", 0);
-    SetEntProp(proxy, Prop_Send, "m_nGlowRangeMin", 0);
-
-    if (!SDKHookEx(proxy, SDKHook_SetTransmit, TR_Glow_OnTransmit))
-    {
-        RemoveEntity(proxy);
-        return 0;
-    }
-
-    int ref = EntIndexToEntRef(proxy);
-    g_GlowProxies[metaIdx].entRef = ref;
-    g_GlowProxies[metaIdx].role = role;
-    g_GlowProxies[metaIdx].subjectRef = EntIndexToEntRef(subject);
-    g_GlowProxies[metaIdx].replicaSlot = replicaSlot;
-    g_GlowProxies[metaIdx].targetUid = targetUid;
-    g_GlowProxies[metaIdx].colorSlot = colorSlot;
-    g_GlowProxies[metaIdx].throwGen = throwGen;
-    if (proxy > MaxClients && proxy < TR_GLOW_MAX_EDICTS)
-    {
-        g_iGlowEntToMeta[proxy] = metaIdx;
-    }
-
-    g_iGlowLiveProxies++;
-    if (g_iGlowLiveProxies > g_iGlowPeakProxies)
-    {
-        g_iGlowPeakProxies = g_iGlowLiveProxies;
-    }
-    return ref;
-}
-
-void TR_Glow_UpdateProxyMeta(int proxyRef, int targetUid, int colorSlot, int colorOverride, int throwGen)
-{
-    int ent = EntRefToEntIndex(proxyRef);
-    if (ent <= MaxClients || !IsValidEntity(ent))
-    {
-        return;
-    }
-    SetEntProp(ent, Prop_Send, "m_glowColorOverride", colorOverride);
-    int idx = TR_Glow_FindProxyMetaByEntity(ent);
-    if (idx >= 0)
-    {
-        g_GlowProxies[idx].targetUid = targetUid;
-        g_GlowProxies[idx].colorSlot = colorSlot;
-        g_GlowProxies[idx].throwGen = throwGen;
-    }
-}
-
-// ---------------------------------------------------------------- 严格保守非泄露可见门（墙/门/拐角/部分遮挡零泄露，零正缓存）
-public bool TR_Glow_VisTraceFilter(int entity, int contentsMask, any data)
-{
-    #pragma unused contentsMask, data
-    if (entity == g_iGlowTraceIgnoreViewer || entity == g_iGlowTraceIgnoreSubject)
-    {
-        return false;
-    }
-    // 忽略玩家模型与本插件 glow proxy，保留世界墙体、闭门、门框、拐角与不透明障碍物遮挡
-    if (entity >= 1 && entity <= MaxClients)
-    {
-        return false;
-    }
-    if (entity > MaxClients && TR_Glow_FindProxyMetaByEntity(entity) >= 0)
-    {
-        return false;
-    }
-    // 忽略主体自身附属碰撞体/挂载件（如 phys_bone_follower、补位 Tank 手持石块），绝不忽略任何外部墙体/门/掩体
-    if (entity > MaxClients && g_iGlowTraceIgnoreSubject > 0 && IsValidEntity(entity))
-    {
-        if (HasEntProp(entity, Prop_Send, "m_hOwnerEntity")
-            && GetEntPropEnt(entity, Prop_Send, "m_hOwnerEntity") == g_iGlowTraceIgnoreSubject)
-        {
-            return false;
-        }
-        if (HasEntProp(entity, Prop_Data, "m_hMoveParent")
-            && GetEntPropEnt(entity, Prop_Data, "m_hMoveParent") == g_iGlowTraceIgnoreSubject)
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
-void TR_Glow_GetSubjectBounds(int subject, float origin[3], float mins[3], float maxs[3])
-{
-    if (subject <= MaxClients)
-    {
-        GetClientAbsOrigin(subject, origin);
-        GetClientMins(subject, mins);
-        GetClientMaxs(subject, maxs);
-        return;
-    }
-    GetEntPropVector(subject, Prop_Data, "m_vecAbsOrigin", origin);
-    bool gotBounds = false;
-    if (HasEntProp(subject, Prop_Send, "m_vecMins") && HasEntProp(subject, Prop_Send, "m_vecMaxs"))
-    {
-        GetEntPropVector(subject, Prop_Send, "m_vecMins", mins);
-        GetEntPropVector(subject, Prop_Send, "m_vecMaxs", maxs);
-        if ((maxs[0] - mins[0]) > 1.0 && (maxs[1] - mins[1]) > 1.0 && (maxs[2] - mins[2]) > 1.0)
-        {
-            gotBounds = true;
-        }
-    }
-    if (!gotBounds)
-    {
-        mins[0] = -24.0; mins[1] = -24.0; mins[2] = 0.0;
-        maxs[0] =  24.0; maxs[1] =  24.0; maxs[2] = 74.0;
-    }
-    else
-    {
-        // 补位 Tank 使用 prop_dynamic_override 渲染模型（hulk.mdl）时，模型渲染包围盒可能向地下伸出负 Z
-        // 或远超实际碰撞体积，钳制到 Tank 物理包围盒范围以避免误把地板当遮挡。
-        if (mins[0] < -24.0) mins[0] = -24.0;
-        if (maxs[0] >  24.0) maxs[0] =  24.0;
-        if (mins[1] < -24.0) mins[1] = -24.0;
-        if (maxs[1] >  24.0) maxs[1] =  24.0;
-        if (mins[2] <   0.0) mins[2] =   0.0;
-        if (maxs[2] >  74.0) maxs[2] =  74.0;
-    }
-}
-
-// 严格保守 3D 包络判定：要求主体 3D AABB 中心 + 全部 8 个包络角点均无任何遮挡碰撞（!TR_StartSolid && !TR_DidHit）。
-// 先查中心点实现遮挡场景 1-trace 快速拒绝；任意角点被墙/闭门/拐角/柱子/掩体遮挡即立即返回 false，
-// 绝不放行完整 m_iGlowType=3 模型泄露被遮挡轮廓，且不使用 fraction>=0.99 放宽或任何正结果缓存。
-bool TR_Glow_IsSubjectVisibleToViewer(int viewer, int subject)
-{
-    if (viewer < 1 || viewer > MaxClients || !IsClientInGame(viewer) || subject <= 0 || !IsValidEntity(subject))
-    {
-        return false;
-    }
-
-    float eye[3], origin[3], mins[3], maxs[3], sample[3];
-    GetClientEyePosition(viewer, eye);
-    TR_Glow_GetSubjectBounds(subject, origin, mins, maxs);
-
-    float minX = origin[0] + mins[0] + 2.0;
-    float maxX = origin[0] + maxs[0] - 2.0;
-    if (minX > maxX)
-    {
-        minX = origin[0];
-        maxX = origin[0];
-    }
-    float minY = origin[1] + mins[1] + 2.0;
-    float maxY = origin[1] + maxs[1] - 2.0;
-    if (minY > maxY)
-    {
-        minY = origin[1];
-        maxY = origin[1];
-    }
-
-    float midZ = origin[2] + (mins[2] + maxs[2]) * 0.5;
-    float lowZ = origin[2] + mins[2] + 6.0;
-    if (lowZ > midZ)
-    {
-        lowZ = midZ;
-    }
-    float topZ = origin[2] + maxs[2] - 4.0;
-    if (topZ < midZ)
-    {
-        topZ = midZ;
-    }
-
-    float samples[9][3];
-    // 0: 中心点（全遮挡快速拒绝）
-    samples[0][0] = origin[0]; samples[0][1] = origin[1]; samples[0][2] = midZ;
-    // 1..4: 上部 4 角
-    samples[1][0] = minX;      samples[1][1] = minY;      samples[1][2] = topZ;
-    samples[2][0] = minX;      samples[2][1] = maxY;      samples[2][2] = topZ;
-    samples[3][0] = maxX;      samples[3][1] = minY;      samples[3][2] = topZ;
-    samples[4][0] = maxX;      samples[4][1] = maxY;      samples[4][2] = topZ;
-    // 5..8: 下部 4 角
-    samples[5][0] = minX;      samples[5][1] = minY;      samples[5][2] = lowZ;
-    samples[6][0] = minX;      samples[6][1] = maxY;      samples[6][2] = lowZ;
-    samples[7][0] = maxX;      samples[7][1] = minY;      samples[7][2] = lowZ;
-    samples[8][0] = maxX;      samples[8][1] = maxY;      samples[8][2] = lowZ;
-
-    g_iGlowTraceIgnoreViewer = viewer;
-    g_iGlowTraceIgnoreSubject = subject;
-    bool allClear = true;
-    for (int i = 0; i < 9; i++)
-    {
-        sample[0] = samples[i][0];
-        sample[1] = samples[i][1];
-        sample[2] = samples[i][2];
-        TR_TraceRayFilter(eye, sample, MASK_VISIBLE, RayType_EndPoint, TR_Glow_VisTraceFilter, 0);
-        if (TR_StartSolid() || TR_DidHit())
-        {
-            allClear = false;
-            break;
-        }
-    }
-    g_iGlowTraceIgnoreViewer = 0;
-    g_iGlowTraceIgnoreSubject = 0;
-    return allClear;
-}
-
-public Action TR_Glow_OnTransmit(int proxy, int client)
-{
-    if (!TR_RockGlowEnabled())
-    {
-        return Plugin_Handled;
-    }
-    // 严格受众门：仅游戏内活着的真人生还者可见（排除观察者、死亡者、感染者、Bot）
-    if (client < 1 || client > MaxClients || !IsClientInGame(client)
-        || IsFakeClient(client) || GetClientTeam(client) != 2 || !IsPlayerAlive(client))
-    {
-        return Plugin_Handled;
-    }
-
-    int idx = TR_Glow_FindProxyMetaByEntity(proxy);
-    if (idx < 0 || g_GlowProxies[idx].role == TR_GLOW_ROLE_NONE)
-    {
-        return Plugin_Handled;
-    }
-
-    int role = g_GlowProxies[idx].role;
-    int targetUid = g_GlowProxies[idx].targetUid;
-    int colorSlot = g_GlowProxies[idx].colorSlot;
-    int proxyGen = g_GlowProxies[idx].throwGen;
-    int viewerUid = GetClientUserId(client);
-
-    // 校验目标生还者当前仍存活且 userid 匹配（防断线/换人后旧代理残留放行）
-    int targetSurv = GetClientOfUserId(targetUid);
-    if (targetUid <= 0 || !TR_IsSurvivor(targetSurv))
-    {
-        return Plugin_Handled;
-    }
-
-    int subject = EntRefToEntIndex(g_GlowProxies[idx].subjectRef);
-    if (subject <= 0 || !IsValidEntity(subject))
-    {
-        return Plugin_Handled;
-    }
-
-    // 校验实时投石锁定与代次匹配（绝不放行已过期/跨代次/跨接管的代理）
-    if (role == TR_GLOW_ROLE_TANK_RED || role == TR_GLOW_ROLE_TANK_PAIR)
-    {
-        if (proxyGen <= 0)
-        {
-            return Plugin_Handled;
-        }
-        if (subject <= MaxClients)
-        {
-            if (!TR_Glow_IsNativeRockLockActive(subject)
-                || g_GlowNativeTank[subject].targetUid != targetUid
-                || g_GlowNativeTank[subject].throwGen != proxyGen
-                || g_iGlowActiveThrowGen[subject] != proxyGen)
-            {
-                return Plugin_Handled;
-            }
-        }
-        else
-        {
-            int slot = g_GlowProxies[idx].replicaSlot;
-            if (slot < 0 || slot >= TR_GLOW_MAX_REPLICAS
-                || g_GlowReplicaTank[slot].targetUid != targetUid
-                || g_GlowReplicaTank[slot].throwGen != proxyGen)
-            {
-                return Plugin_Handled;
-            }
-        }
-    }
-    else if (role == TR_GLOW_ROLE_SURV_PAIR)
-    {
-        if (subject != targetSurv || g_GlowSurvivor[subject].targetUid != targetUid
-            || g_GlowSurvivor[subject].colorSlot != colorSlot)
-        {
-            return Plugin_Handled;
-        }
-    }
-    else
-    {
-        return Plugin_Handled;
-    }
-
-    // 严格角色权限隔离（被锁者仅看红边，其他真人生还者仅看有效配对色）
-    if (role == TR_GLOW_ROLE_TANK_RED)
-    {
-        if (viewerUid != targetUid)
-        {
-            return Plugin_Handled;
-        }
-    }
-    else
-    {
-        if (viewerUid == targetUid || colorSlot < 0 || colorSlot >= TR_GLOW_MAX_COLORS
-            || g_iGlowGroupUid[colorSlot] != targetUid || g_iGlowGroupRefs[colorSlot] <= 0)
-        {
-            return Plugin_Handled;
-        }
-    }
-
-    // 实时保守可见校验：绝不缓存正结果，门/拐角/部分遮挡/传送瞬移后同帧立即拒绝传输
-    return TR_Glow_IsSubjectVisibleToViewer(client, subject) ? Plugin_Continue : Plugin_Handled;
-}
-
-// ---------------------------------------------------------------- 8 色目标分组分配器
-int TR_Glow_FindGroupSlot(int targetUid)
-{
-    if (targetUid <= 0)
-    {
-        return -1;
-    }
-    for (int i = 0; i < TR_GLOW_MAX_COLORS; i++)
-    {
-        if (g_iGlowGroupUid[i] == targetUid && g_iGlowGroupRefs[i] > 0)
-        {
-            return i;
-        }
-    }
-    return -1;
-}
-
-void TR_Glow_SyncSurvivorProxy(int targetUid, int colorSlot)
-{
-    int surv = GetClientOfUserId(targetUid);
-    if (surv < 1 || surv > MaxClients || !TR_IsSurvivor(surv))
-    {
-        return;
-    }
-    if (colorSlot < 0 || colorSlot >= TR_GLOW_MAX_COLORS || g_iGlowGroupRefs[colorSlot] <= 0)
-    {
-        TR_Glow_DestroyProxyRef(g_GlowSurvivor[surv].pairProxyRef);
-        g_GlowSurvivor[surv].colorSlot = -1;
-        g_GlowSurvivor[surv].targetUid = 0;
-        return;
-    }
-
-    int color = TR_GLOW_PAIR_PALETTE[colorSlot];
-    int existing = EntRefToEntIndex(g_GlowSurvivor[surv].pairProxyRef);
-    if (existing > MaxClients && IsValidEntity(existing))
-    {
-        TR_Glow_UpdateProxyMeta(g_GlowSurvivor[surv].pairProxyRef, targetUid, colorSlot, color, 0);
-    }
-    else
-    {
-        g_GlowSurvivor[surv].pairProxyRef = TR_Glow_CreateProxy(surv, TR_GLOW_ROLE_SURV_PAIR, targetUid, colorSlot, color, 0, -1);
-    }
-    g_GlowSurvivor[surv].targetUid = targetUid;
-    g_GlowSurvivor[surv].colorSlot = colorSlot;
-}
-
-// 获取或加入目标配对色组。返回 0..7 表示分配/复用的配对色；返回 -1 表示 8 色已满（红边仍保留，配对色对他人隐藏）
-int TR_Glow_AcquireGroup(int targetUid)
-{
-    int slot = TR_Glow_FindGroupSlot(targetUid);
-    if (slot >= 0)
-    {
-        g_iGlowGroupRefs[slot]++;
-        TR_Glow_SyncSurvivorProxy(targetUid, slot);
-        return slot;
-    }
-
-    for (int i = 0; i < TR_GLOW_MAX_COLORS; i++)
-    {
-        if (g_iGlowGroupRefs[i] <= 0)
-        {
-            g_iGlowGroupUid[i] = targetUid;
-            g_iGlowGroupRefs[i] = 1;
-            TR_Glow_SyncSurvivorProxy(targetUid, i);
-            return i;
-        }
-    }
-
-    // 8 种配对色全部被占满：绝不复用冲突色，也不破坏既有组
-    g_iGlowOverflowCount++;
-    return -1;
-}
-
-void TR_Glow_ReleaseGroup(int targetUid, int colorSlot)
-{
-    if (colorSlot < 0 || colorSlot >= TR_GLOW_MAX_COLORS)
-    {
-        return;
-    }
-    if (g_iGlowGroupUid[colorSlot] != targetUid)
-    {
-        return;
-    }
-    g_iGlowGroupRefs[colorSlot]--;
-    if (g_iGlowGroupRefs[colorSlot] <= 0)
-    {
-        g_iGlowGroupRefs[colorSlot] = 0;
-        g_iGlowGroupUid[colorSlot] = 0;
-        TR_Glow_SyncSurvivorProxy(targetUid, -1);
-    }
-}
-
-// ---------------------------------------------------------------- 单只 Tank 锁定状态更新（通用原版/补位）
-void TR_Glow_ClearTankState(TR_GlowTankState state)
-{
-    int oldUid = state.targetUid;
-    int oldColor = state.colorSlot;
-    TR_Glow_DestroyProxyRef(state.redProxyRef);
-    TR_Glow_DestroyProxyRef(state.pairProxyRef);
-    state.targetUid = 0;
-    state.colorSlot = -1;
-    state.throwGen = 0;
-    if (oldUid > 0 && oldColor >= 0)
-    {
-        TR_Glow_ReleaseGroup(oldUid, oldColor);
-    }
-}
-
-void TR_Glow_SetTankLockState(TR_GlowTankState state, int subjectEnt, int newTargetUid, int throwGen, int replicaSlot = -1)
-{
-    if (!TR_RockGlowEnabled() || subjectEnt <= 0 || !IsValidEntity(subjectEnt) || throwGen <= 0)
+    if (!TR_RockGlowEnabled() || throwGen <= 0 || !TR_Glow_CanDriveSubject(subjectEnt, isReplica))
     {
         newTargetUid = 0;
     }
+
     if (newTargetUid > 0)
     {
-        int surv = GetClientOfUserId(newTargetUid);
-        if (!TR_IsSurvivor(surv))
+        int targetSurv = GetClientOfUserId(newTargetUid);
+        if (!TR_IsSurvivor(targetSurv))
         {
             newTargetUid = 0;
         }
@@ -1150,80 +855,58 @@ void TR_Glow_SetTankLockState(TR_GlowTankState state, int subjectEnt, int newTar
 
     if (newTargetUid == 0)
     {
-        if (state.targetUid != 0 || state.throwGen != 0 || state.redProxyRef != 0 || state.pairProxyRef != 0)
+        if (state.targetUid != 0 || state.throwGen != 0 || snap.captured)
         {
-            TR_Glow_ClearTankState(state);
+            TR_Glow_ClearTankState(state, snap, isReplica);
         }
         return;
     }
 
-    // 同一目标且同一投石代次：维持现有代理（若代次变化则强制刷新绑定代次）
-    if (state.targetUid == newTargetUid && state.throwGen == throwGen)
+    int curRef = EntIndexToEntRef(subjectEnt);
+    if (state.subjectRef != 0 && state.subjectRef != curRef)
     {
-        int redEnt = EntRefToEntIndex(state.redProxyRef);
-        if (redEnt <= MaxClients || !IsValidEntity(redEnt))
-        {
-            state.redProxyRef = TR_Glow_CreateProxy(subjectEnt, TR_GLOW_ROLE_TANK_RED, newTargetUid, state.colorSlot, TR_GLOW_COLOR_RED, throwGen, replicaSlot);
-        }
-        if (state.colorSlot >= 0)
-        {
-            int pairEnt = EntRefToEntIndex(state.pairProxyRef);
-            if (pairEnt <= MaxClients || !IsValidEntity(pairEnt))
-            {
-                state.pairProxyRef = TR_Glow_CreateProxy(subjectEnt, TR_GLOW_ROLE_TANK_PAIR, newTargetUid, state.colorSlot, TR_GLOW_PAIR_PALETTE[state.colorSlot], throwGen, replicaSlot);
-            }
-            TR_Glow_SyncSurvivorProxy(newTargetUid, state.colorSlot);
-        }
-        return;
+        // 槽位底层实体发生变化：先恢复旧实体快照，再绑定新实体
+        TR_Glow_RestoreSnapshot(snap, isReplica);
+        state.targetUid = 0;
+        state.initialTargetUid = 0;
+        state.throwGen = 0;
+        state.switchedTarget = false;
     }
 
-    // 目标或投石代次发生变化：先释放旧组引用再加入新组
-    int oldUid = state.targetUid;
-    int oldColor = state.colorSlot;
-    state.targetUid = 0;
-    state.colorSlot = -1;
-    state.throwGen = 0;
-    if (oldUid > 0 && oldColor >= 0)
+    if (state.throwGen != throwGen)
     {
-        TR_Glow_ReleaseGroup(oldUid, oldColor);
+        state.throwGen = throwGen;
+        state.initialTargetUid = newTargetUid;
+        state.targetUid = newTargetUid;
+        state.switchedTarget = false;
     }
-
-    int newColor = TR_Glow_AcquireGroup(newTargetUid);
-    state.targetUid = newTargetUid;
-    state.colorSlot = newColor;
-    state.throwGen = throwGen;
-
-    // 代理 #1（红边）：任何情况下只要目标有效就保留
-    int redEnt = EntRefToEntIndex(state.redProxyRef);
-    if (redEnt > MaxClients && IsValidEntity(redEnt))
+    else if (state.targetUid != newTargetUid)
     {
-        TR_Glow_UpdateProxyMeta(state.redProxyRef, newTargetUid, newColor, TR_GLOW_COLOR_RED, throwGen);
-    }
-    else
-    {
-        state.redProxyRef = TR_Glow_CreateProxy(subjectEnt, TR_GLOW_ROLE_TANK_RED, newTargetUid, newColor, TR_GLOW_COLOR_RED, throwGen, replicaSlot);
-    }
-
-    // 代理 #2（配对色）：仅当分配到 0..7 配对色时创建/更新；8 色溢出时销毁/隐藏
-    if (newColor >= 0)
-    {
-        int pairEnt = EntRefToEntIndex(state.pairProxyRef);
-        if (pairEnt > MaxClients && IsValidEntity(pairEnt))
+        if (state.initialTargetUid <= 0)
         {
-            TR_Glow_UpdateProxyMeta(state.pairProxyRef, newTargetUid, newColor, TR_GLOW_PAIR_PALETTE[newColor], throwGen);
+            state.initialTargetUid = newTargetUid;
         }
-        else
+        else if (state.targetUid > 0)
         {
-            state.pairProxyRef = TR_Glow_CreateProxy(subjectEnt, TR_GLOW_ROLE_TANK_PAIR, newTargetUid, newColor, TR_GLOW_PAIR_PALETTE[newColor], throwGen, replicaSlot);
+            state.switchedTarget = true;
+            g_iStatGlowSwitchHits++;
+            TR_LogEvent("仇恨描边中途转锁：TankEnt#%d gen=%d prevUid=%d -> newUid=%d",
+                subjectEnt, throwGen, state.targetUid, newTargetUid);
         }
+        state.targetUid = newTargetUid;
     }
-    else
-    {
-        TR_Glow_DestroyProxyRef(state.pairProxyRef);
-    }
+    state.subjectRef = curRef;
+
+    // 先确保已抓拍真实 Tank 本体原始发光快照（单次锁保护，绝不覆盖）
+    TR_Glow_EnsureSnapshot(snap, subjectEnt);
+
+    // 全图可透视常亮轮廓：m_iGlowType=3，m_nGlowRange=0（无最大距离衰减裁剪），m_nGlowRangeMin=0（零近距盲区）
+    int color = state.switchedTarget ? TR_GLOW_COLOR_SWITCH : TR_GLOW_COLOR_LOCK;
+    int flashing = state.switchedTarget ? 1 : 0;
+    TR_Glow_ApplyProps(snap, subjectEnt, TR_GLOW_TYPE_CONSTANT, color, TR_GLOW_RANGE_UNLIMITED, TR_GLOW_RANGE_MIN_NONE, flashing);
 }
 
-// ---------------------------------------------------------------- 对外更新与清理入口
+// ---------------------------------------------------------------- 对外更新与全生命周期清理入口
 void TR_Glow_UpdateNativeTank(int tank)
 {
     if (tank < 1 || tank > MaxClients)
@@ -1232,11 +915,11 @@ void TR_Glow_UpdateNativeTank(int tank)
     }
     if (!TR_RockGlowEnabled() || !TR_Glow_IsNativeTargetPathEnabled() || !TR_Glow_IsNativeRockLockActive(tank))
     {
-        TR_Glow_SetTankLockState(g_GlowNativeTank[tank], tank, 0, 0, -1);
+        TR_Glow_SetTankLockState(g_GlowNativeTank[tank], g_GlowSnapNative[tank], tank, 0, 0, false);
         return;
     }
     int targetUid = TR_Glow_GetVerifiedNativeRockTarget(tank);
-    TR_Glow_SetTankLockState(g_GlowNativeTank[tank], tank, targetUid, g_iGlowActiveThrowGen[tank], -1);
+    TR_Glow_SetTankLockState(g_GlowNativeTank[tank], g_GlowSnapNative[tank], tank, targetUid, g_iGlowActiveThrowGen[tank], false);
 }
 
 void TR_Glow_UpdateReplicaTank(int slot, int replicaEnt, bool rockLocked, int attackTargetUid, int throwGen = 0)
@@ -1245,9 +928,9 @@ void TR_Glow_UpdateReplicaTank(int slot, int replicaEnt, bool rockLocked, int at
     {
         return;
     }
-    if (!TR_RockGlowEnabled() || !rockLocked || replicaEnt <= MaxClients || !IsValidEntity(replicaEnt) || attackTargetUid <= 0)
+    if (!TR_RockGlowEnabled() || !rockLocked || !TR_Glow_CanDriveSubject(replicaEnt, true) || attackTargetUid <= 0)
     {
-        TR_Glow_SetTankLockState(g_GlowReplicaTank[slot], replicaEnt, 0, 0, slot);
+        TR_Glow_ClearTankState(g_GlowReplicaTank[slot], g_GlowSnapReplica[slot], true);
         return;
     }
     int gen = throwGen;
@@ -1255,7 +938,7 @@ void TR_Glow_UpdateReplicaTank(int slot, int replicaEnt, bool rockLocked, int at
     {
         gen = (g_GlowReplicaTank[slot].throwGen > 0) ? g_GlowReplicaTank[slot].throwGen : TR_Glow_AllocThrowGen();
     }
-    TR_Glow_SetTankLockState(g_GlowReplicaTank[slot], replicaEnt, attackTargetUid, gen, slot);
+    TR_Glow_SetTankLockState(g_GlowReplicaTank[slot], g_GlowSnapReplica[slot], replicaEnt, attackTargetUid, gen, true);
 }
 
 void TR_Glow_ClearReplicaTank(int slot)
@@ -1264,7 +947,26 @@ void TR_Glow_ClearReplicaTank(int slot)
     {
         return;
     }
-    TR_Glow_ClearTankState(g_GlowReplicaTank[slot]);
+    TR_Glow_ClearTankState(g_GlowReplicaTank[slot], g_GlowSnapReplica[slot], true);
+}
+
+void TR_Glow_OnEntityDestroyed(int entity)
+{
+    if (entity <= MaxClients)
+    {
+        return;
+    }
+    int ref = EntIndexToEntRef(entity);
+    for (int slot = 0; slot < TR_GLOW_MAX_REPLICAS; slot++)
+    {
+        if (g_GlowReplicaTank[slot].subjectRef == ref || g_GlowSnapReplica[slot].entRef == ref)
+        {
+            TR_GlowSnapshot emptySnap;
+            g_GlowSnapReplica[slot] = emptySnap;
+            TR_GlowTankState emptyState;
+            g_GlowReplicaTank[slot] = emptyState;
+        }
+    }
 }
 
 void TR_Glow_OnClientGoneOrDead(int client)
@@ -1275,25 +977,15 @@ void TR_Glow_OnClientGoneOrDead(int client)
     }
     TR_Glow_EndNativeThrow(client);
 
-    int savedUid = g_GlowSurvivor[client].targetUid;
-    TR_Glow_DestroyProxyRef(g_GlowSurvivor[client].pairProxyRef);
-    g_GlowSurvivor[client].colorSlot = -1;
-    g_GlowSurvivor[client].targetUid = 0;
-
     int uid = IsClientConnected(client) ? GetClientUserId(client) : 0;
-    if (uid <= 0)
-    {
-        uid = savedUid;
-    }
     if (uid > 0)
     {
-        // 清理所有曾锁定或观测到该生还者的 Tank 代理与观测状态，并推进代次防旧观测残留
         for (int t = 1; t <= MaxClients; t++)
         {
-            if (g_GlowNativeTank[t].targetUid == uid || g_iGlowObservedTargetUid[t] == uid)
+            if (g_GlowNativeTank[t].targetUid == uid || g_iGlowObservedTargetUid[t] == uid || g_iGlowRecentTargetUid[t] == uid)
             {
-                TR_Glow_ClearTankState(g_GlowNativeTank[t]);
-                TR_Glow_ClearNativeObservation(t);
+                TR_Glow_ClearTankState(g_GlowNativeTank[t], g_GlowSnapNative[t], false);
+                TR_Glow_ClearNativeObservation(t, true);
                 if (g_iGlowActiveThrowGen[t] > 0 && TR_Glow_IsNativeRockLockActive(t))
                 {
                     g_iGlowActiveThrowGen[t] = TR_Glow_AllocThrowGen();
@@ -1312,14 +1004,6 @@ void TR_Glow_OnClientGoneOrDead(int client)
                 TR_Glow_ClearReplicaTank(s);
             }
         }
-        for (int i = 0; i < TR_GLOW_MAX_COLORS; i++)
-        {
-            if (g_iGlowGroupUid[i] == uid)
-            {
-                g_iGlowGroupUid[i] = 0;
-                g_iGlowGroupRefs[i] = 0;
-            }
-        }
     }
 }
 
@@ -1332,11 +1016,7 @@ void TR_Glow_ClearAll()
 
     for (int t = 1; t <= MAXPLAYERS; t++)
     {
-        TR_Glow_DestroyProxyRef(g_GlowNativeTank[t].redProxyRef);
-        TR_Glow_DestroyProxyRef(g_GlowNativeTank[t].pairProxyRef);
-        g_GlowNativeTank[t].targetUid = 0;
-        g_GlowNativeTank[t].colorSlot = -1;
-        g_GlowNativeTank[t].throwGen = 0;
+        TR_Glow_ClearTankState(g_GlowNativeTank[t], g_GlowSnapNative[t], false);
         g_iGlowActiveThrowGen[t] = 0;
         g_iGlowActiveThrowTankUid[t] = 0;
         g_iGlowObservedThrowGen[t] = 0;
@@ -1344,34 +1024,15 @@ void TR_Glow_ClearAll()
         g_iGlowObservedRawHandle[t] = -1;
         g_iGlowObservedTargetUid[t] = 0;
         g_fGlowObservedTime[t] = 0.0;
-
-        TR_Glow_DestroyProxyRef(g_GlowSurvivor[t].pairProxyRef);
-        g_GlowSurvivor[t].colorSlot = -1;
-        g_GlowSurvivor[t].targetUid = 0;
+        g_iGlowRecentTankUid[t] = 0;
+        g_iGlowRecentRawHandle[t] = -1;
+        g_iGlowRecentTargetUid[t] = 0;
+        g_fGlowRecentTime[t] = 0.0;
     }
     for (int s = 0; s < TR_GLOW_MAX_REPLICAS; s++)
     {
-        TR_Glow_DestroyProxyRef(g_GlowReplicaTank[s].redProxyRef);
-        TR_Glow_DestroyProxyRef(g_GlowReplicaTank[s].pairProxyRef);
-        g_GlowReplicaTank[s].targetUid = 0;
-        g_GlowReplicaTank[s].colorSlot = -1;
-        g_GlowReplicaTank[s].throwGen = 0;
+        TR_Glow_ClearTankState(g_GlowReplicaTank[s], g_GlowSnapReplica[s], true);
     }
-    for (int i = 0; i < TR_GLOW_MAX_COLORS; i++)
-    {
-        g_iGlowGroupUid[i] = 0;
-        g_iGlowGroupRefs[i] = 0;
-    }
-    // 兜底扫除任何残余代理元数据与实体
-    for (int i = 0; i < TR_GLOW_MAX_PROXY_SLOTS; i++)
-    {
-        if (g_GlowProxies[i].role != TR_GLOW_ROLE_NONE)
-        {
-            int ref = g_GlowProxies[i].entRef;
-            TR_Glow_DestroyProxyRef(ref);
-        }
-    }
-    TR_Glow_ResetEntMap();
     g_iGlowLiveProxies = 0;
 }
 
@@ -1381,6 +1042,10 @@ void TR_Glow_OnConVarChanged(ConVar convar, const char[] oldValue, const char[] 
     if (!TR_RockGlowEnabled())
     {
         TR_Glow_ClearAll();
+    }
+    else
+    {
+        TR_Glow_SyncAllNativeTanks();
     }
 }
 
@@ -1395,6 +1060,11 @@ void TR_Glow_OnPluginStart()
     if (g_cvEnabled != null)
     {
         g_cvEnabled.AddChangeHook(TR_Glow_OnConVarChanged);
+    }
+    ConVar mpMode = FindConVar("mp_gamemode");
+    if (mpMode != null)
+    {
+        mpMode.AddChangeHook(TR_Glow_OnConVarChanged);
     }
 }
 
@@ -1413,12 +1083,20 @@ void TR_Glow_OnPluginEnd()
     TR_Glow_ClearAll();
 }
 
+// 返回当前处于本体描边锁定中的活跃 Tank 数量（供 tr_status.inc 诊断展示复用）
 int TR_Glow_CountActiveGroups()
 {
     int count = 0;
-    for (int i = 0; i < TR_GLOW_MAX_COLORS; i++)
+    for (int t = 1; t <= MaxClients; t++)
     {
-        if (g_iGlowGroupRefs[i] > 0)
+        if (g_GlowNativeTank[t].targetUid != 0 && g_GlowSnapNative[t].captured)
+        {
+            count++;
+        }
+    }
+    for (int s = 0; s < TR_GLOW_MAX_REPLICAS; s++)
+    {
+        if (g_GlowReplicaTank[s].targetUid != 0 && g_GlowSnapReplica[s].captured)
         {
             count++;
         }
@@ -1426,19 +1104,31 @@ int TR_Glow_CountActiveGroups()
     return count;
 }
 
+// 由 OnGameFrame 每 tick 实时调用：极轻量维护全部原版 AI Tank 与容量补位 Tank 的投石序列脱离兜底、目标有效性与本体可透视常亮属性重同步
 void TR_Glow_SyncAllNativeTanks()
 {
     if (!TR_RockGlowEnabled())
     {
-        if (g_iGlowLiveProxies > 0)
+        for (int t = 1; t <= MaxClients; t++)
         {
-            TR_Glow_ClearAll();
+            if (g_GlowSnapNative[t].captured || g_GlowNativeTank[t].targetUid != 0)
+            {
+                TR_Glow_ClearTankState(g_GlowNativeTank[t], g_GlowSnapNative[t], false);
+            }
+        }
+        for (int s = 0; s < TR_GLOW_MAX_REPLICAS; s++)
+        {
+            if (g_GlowSnapReplica[s].captured || g_GlowReplicaTank[s].targetUid != 0)
+            {
+                TR_Glow_ClearReplicaTank(s);
+            }
         }
         return;
     }
+
     for (int i = 1; i <= MaxClients; i++)
     {
-        if (g_GlowNativeTank[i].targetUid != 0 || g_iGlowActiveThrowGen[i] != 0 || TR_IsAiTank(i))
+        if (g_GlowNativeTank[i].targetUid != 0 || g_iGlowActiveThrowGen[i] != 0 || g_GlowSnapNative[i].captured || TR_IsAiTank(i))
         {
             if (g_iGlowActiveThrowGen[i] != 0 && !TR_Glow_IsNativeRockLockActive(i))
             {
@@ -1447,6 +1137,23 @@ void TR_Glow_SyncAllNativeTanks()
             else
             {
                 TR_Glow_UpdateNativeTank(i);
+            }
+        }
+    }
+
+    for (int s = 0; s < TR_GLOW_MAX_REPLICAS; s++)
+    {
+        if (g_GlowReplicaTank[s].targetUid != 0 || g_GlowSnapReplica[s].captured)
+        {
+            int ent = EntRefToEntIndex(g_GlowReplicaTank[s].subjectRef);
+            if (ent == INVALID_ENT_REFERENCE || !TR_Glow_CanDriveSubject(ent, true))
+            {
+                TR_Glow_ClearReplicaTank(s);
+            }
+            else
+            {
+                TR_Glow_SetTankLockState(g_GlowReplicaTank[s], g_GlowSnapReplica[s], ent,
+                    g_GlowReplicaTank[s].targetUid, g_GlowReplicaTank[s].throwGen, true);
             }
         }
     }

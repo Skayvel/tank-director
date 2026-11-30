@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Tank Director contributors
 
-// Tank Run v2.3 骗拳处死层（Bait-Punch Slay）
+// Tank Run v2.3.1 骗拳处死层（Bait-Punch Slay — 命中免死重构）
 // 精确规则：
-//   - 仅作用于原版 AI Tank 与容量补位 Tank
+//   - 仅作用于原版 AI Tank（含普通挥拳与砸地拳）与容量补位 Tank
 //   - 出拳时按双方碰撞体边缘间距 0~2 个站立生还者标准身位（0..64u）取样，隔墙资格仍有效
-//   - 严格因果确证：
+//   - 严格因果确证（保留非朝玩家出拳的排除保护）：
 //     * 原版路径通过只读 DHooks detour 观测 TankBehavior::Update / TankBehavior::OnContact /
 //       NextBotPlayer::PressMeleeButton（严格 Windows + 签名 + 偏移 + 指令字节校验），
-//       仅对已验证的真实朝真人生还者出拳提供成功判定；彻底移除前向/最近真人兜底和过期 ChooseVictim 缓存猜测；
+//       仅对已验证的真实朝真人生还者出拳提供候选资格；彻底移除前向/最近真人兜底和过期 ChooseVictim 猜测；
 //       任何道具/门接触出拳（不依赖固定类名白名单，也不受道具伤害被拦截影响）一律排除；无可靠证据时宁不处死，绝不误杀。
 //     * 容量路径使用补位 Tank 真实攻击目标 attackTarget（仅当其为活着的真人生还者且边缘距 <= 64u）。
-//   - 严格区分动画请求与实际攻击结算（原版须经过 DoSwing/GroundPound 结算，补位须经过 attackHit 结算）
-//   - 打中、掉血或倒地仍触发处死；仅当本次拳击造成任意生还者（含 Bot）死亡时才不处死
-//   - 按 Tank 生命代次（lifeGen）、攻击代次（attackGen）与受害人实例严格加固同步 damage guard，防同调用栈串台误算
+//   - 命中否决规则（Hit Veto）：
+//     * 只要本次挥拳击中了任意生还者（覆盖真人生还者与场内生还者 Bot；覆盖爪击/击飞命中回调、
+//       有效近战/震击伤害、倒地或死亡；严格排除 tank_rock 投石与物理道具砸伤），本次拳击即标记为已打中，绝不处死该 Tank。
+//     * 该 Tank 继续存活作战，干净重置挥拳状态，直到后续某一次真实朝近距（0..64u）生还者出拳，
+//       且整次挥拳有效伤害扫描窗口（含 DoSwing 持续扫掠帧、GroundPound 震击及同帧/次帧伤害回调）完整结束确认未击中任何生还者时，才处死该 Tank。
 
 #if defined _tankrun_bait_punch_included
  #endinput
@@ -35,6 +37,13 @@
 #define TR_BAIT_CONTACT_PROP            2
 #define TR_BAIT_CONTACT_OTHER           3
 
+// 命中途径位掩码（任意一项成立即触发命中否决 Hit Veto）
+#define TR_BAIT_HIT_CLAW_CB             (1 << 0) // L4D_TankClaw_OnPlayerHit_Post/PostHandled 或补位 TC_CombatClaw 命中
+#define TR_BAIT_HIT_TAKEDAMAGE          (1 << 1) // SDKHook_OnTakeDamageAlive / OnTakeDamagePost 有效拳击/震击伤害
+#define TR_BAIT_HIT_PLAYER_HURT         (1 << 2) // player_hurt 拳击伤害事件
+#define TR_BAIT_HIT_PLAYER_INCAP        (1 << 3) // player_incapacitated 拳击致倒地事件
+#define TR_BAIT_HIT_PLAYER_DEATH        (1 << 4) // player_death 拳击致死事件
+
 #define TR_BAIT_EXPECTED_OFF_INPUT      0x4270
 #define TR_BAIT_EXPECTED_OFF_BODY       0x4330
 #define TR_BAIT_EXPECTED_OFF_VISION     0x433C
@@ -47,19 +56,24 @@
 enum struct TR_NativeBaitState
 {
     int lifeGen;
+    int tankUid;
     int attackGen;
     int lastSlayedAttackGen;
     int intendedHumanUid;
     int causeKind;
+    int firstHitVictim;
+    int hitMask;
+    int swingStartTick;
+    int lastSettleTick;
     bool pending;
     bool qualified;
     bool isGroundPound;
     bool settled;
     bool hitSurvivor;
     bool triggeredByProp;
-    bool killedAnySurvivor;
     float swingStartTime;
     float firstSettleTime;
+    float lastSettleTime;
     Handle evalTimer;
 }
 
@@ -69,18 +83,24 @@ enum struct TR_ReplicaBaitState
     int attackGen;
     int lastSlayedAttackGen;
     int intendedHumanUid;
+    int firstHitVictim;
+    int hitMask;
     bool pending;
     bool qualified;
     bool settled;
-    bool killedAnySurvivor;
+    bool hitSurvivor;
 }
 
 int g_iNextTankLifeGen;
 int g_iNextAttackGen;
 
 int g_iTankLifeGen[MAXPLAYERS + 1];
+int g_iBaitClientHookUid[MAXPLAYERS + 1];
 TR_NativeBaitState g_NativeBait[MAXPLAYERS + 1];
 TR_ReplicaBaitState g_ReplicaBait[TR_BAIT_REPLICA_SLOTS];
+
+ConVar g_cvBaitTankWindup;
+ConVar g_cvBaitTankSwingDur;
 
 // 原版 AI Tank 出拳因果只读 DHooks 观测状态
 DynamicDetour g_hBaitBehaviorUpdateDetour;
@@ -133,7 +153,7 @@ bool g_bActiveReplicaTargetKilledByOther;
 
 int g_iStatBaitPunchSlaysNative;
 int g_iStatBaitPunchSlaysReplica;
-int g_iStatBaitPunchBlockedDeath;
+int g_iStatBaitPunchBlockedDeath; // 兼容诊断字段名：现统计命中生还者免死（Hit Veto）总次数
 int g_iStatBaitPunchExcludedObstacle;
 
 bool TR_BaitPunchEnabled()
@@ -144,6 +164,113 @@ bool TR_BaitPunchEnabled()
 stock bool TR_Bait_IsNativeCauseReady()
 {
     return g_bBaitNativeCauseReady;
+}
+
+// 判定客户端是否为场内生还者阵营成员（含真人生还者与生还者 Bot；不要求事后仍存活，覆盖刚被本击打倒或打死的瞬间）
+bool TR_Bait_IsSurvivorTeamClient(int client)
+{
+    return client >= 1 && client <= MaxClients && IsClientInGame(client) && GetClientTeam(client) == 2;
+}
+
+// ---------------------------------------------------------------- 客户端伤害 SDKHooks 动态同步（覆盖无击退/纯伤害/砸地拳/补位世界伤害）
+void TR_Bait_EnsureClientDamageHooks(int client)
+{
+    if (client < 1 || client > MaxClients || !IsClientInGame(client))
+    {
+        return;
+    }
+    if (GetFeatureStatus(FeatureType_Native, "SDKHookEx") != FeatureStatus_Available)
+    {
+        return;
+    }
+    int uid = GetClientUserId(client);
+    if (uid <= 0 || g_iBaitClientHookUid[client] == uid)
+    {
+        return;
+    }
+    if (SDKHookEx(client, SDKHook_OnTakeDamageAlive, TR_Bait_OnTakeDamageAlive)
+        && SDKHookEx(client, SDKHook_OnTakeDamagePost, TR_Bait_OnTakeDamagePost))
+    {
+        g_iBaitClientHookUid[client] = uid;
+    }
+}
+
+void TR_Bait_EnsureAllClientDamageHooks()
+{
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        if (IsClientInGame(i))
+        {
+            TR_Bait_EnsureClientDamageHooks(i);
+        }
+    }
+}
+
+void TR_Bait_UnhookAllClientDamageHooks()
+{
+    if (GetFeatureStatus(FeatureType_Native, "SDKUnhook") == FeatureStatus_Available)
+    {
+        for (int i = 1; i <= MaxClients; i++)
+        {
+            if (g_iBaitClientHookUid[i] != 0 && IsClientInGame(i))
+            {
+                SDKUnhook(i, SDKHook_OnTakeDamageAlive, TR_Bait_OnTakeDamageAlive);
+                SDKUnhook(i, SDKHook_OnTakeDamagePost, TR_Bait_OnTakeDamagePost);
+            }
+            g_iBaitClientHookUid[i] = 0;
+        }
+    }
+    else
+    {
+        for (int i = 1; i <= MAXPLAYERS; i++)
+        {
+            g_iBaitClientHookUid[i] = 0;
+        }
+    }
+}
+
+public void TR_Bait_OnSettingChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    #pragma unused convar, oldValue, newValue
+    if (!TR_BaitPunchEnabled())
+    {
+        TR_Bait_ResetAll();
+    }
+}
+
+public void TR_Bait_EventClientHookSync(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused name, dontBroadcast
+    int client = GetClientOfUserId(event.GetInt("userid"));
+    if (client >= 1 && client <= MaxClients)
+    {
+        TR_Bait_EnsureClientDamageHooks(client);
+    }
+}
+
+public void TR_Bait_EventBotReplaceSync(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused name, dontBroadcast
+    int player = GetClientOfUserId(event.GetInt("player"));
+    int bot = GetClientOfUserId(event.GetInt("bot"));
+    if (player >= 1 && player <= MaxClients)
+    {
+        TR_Bait_EnsureClientDamageHooks(player);
+    }
+    if (bot >= 1 && bot <= MaxClients)
+    {
+        TR_Bait_EnsureClientDamageHooks(bot);
+    }
+}
+
+public void TR_Bait_EventPlayerDisconnect(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused name, dontBroadcast
+    int client = GetClientOfUserId(event.GetInt("userid"));
+    if (client >= 1 && client <= MaxClients)
+    {
+        g_iBaitClientHookUid[client] = 0;
+    }
 }
 
 // ---------------------------------------------------------------- 原版 AI Tank 出拳因果只读 Detour 安装与卸载
@@ -375,7 +502,28 @@ void TR_Bait_InstallNativeCauseDetours()
 
 void TR_Bait_OnPluginStart()
 {
+    g_cvBaitTankWindup = FindConVar("tank_windup_time");
+    g_cvBaitTankSwingDur = FindConVar("tank_swing_duration");
+
+    if (g_cvBaitPunchSlay != null)
+    {
+        g_cvBaitPunchSlay.AddChangeHook(TR_Bait_OnSettingChanged);
+    }
+    if (g_cvEnabled != null)
+    {
+        g_cvEnabled.AddChangeHook(TR_Bait_OnSettingChanged);
+    }
+
+    HookEventEx("player_hurt", TR_Bait_EventPlayerHurt, EventHookMode_Post);
+    HookEventEx("player_incapacitated", TR_Bait_EventPlayerIncapacitated, EventHookMode_Post);
+    HookEventEx("player_spawn", TR_Bait_EventClientHookSync, EventHookMode_Post);
+    HookEventEx("player_team", TR_Bait_EventClientHookSync, EventHookMode_Post);
+    HookEventEx("player_bot_replace", TR_Bait_EventBotReplaceSync, EventHookMode_Post);
+    HookEventEx("bot_player_replace", TR_Bait_EventBotReplaceSync, EventHookMode_Post);
+    HookEventEx("player_disconnect", TR_Bait_EventPlayerDisconnect, EventHookMode_Pre);
+
     TR_Bait_ResetAll();
+    TR_Bait_EnsureAllClientDamageHooks();
     TR_Bait_InstallNativeCauseDetours();
 }
 
@@ -390,6 +538,7 @@ void TR_Bait_OnAllPluginsLoaded()
 
 void TR_Bait_OnPluginEnd()
 {
+    TR_Bait_UnhookAllClientDamageHooks();
     TR_Bait_UninstallNativeCauseDetours();
     TR_Bait_ResetAll();
 }
@@ -585,6 +734,11 @@ public MRESReturn TR_Bait_DetourPressMeleePre(Address pInput, DHookParam hParams
     {
         return MRES_Ignored;
     }
+    if (TR_BaitRockIsPunchLocked(tank))
+    {
+        TR_Bait_ClearMeleeToken(tank);
+        return MRES_Ignored;
+    }
 
     int tankUid = GetClientUserId(tank);
     float now = GetGameTime();
@@ -740,6 +894,58 @@ void TR_Bait_CancelTimer(int tank)
     }
 }
 
+// 当爪击被骗饼待决锁拦截时，干净取消本轮待结算状态与因果令牌（保留 lifeGen / tankUid / lastSlayedAttackGen），
+// 确保绝不将被锁拦截的挥拳误判为骗拳挥空处死，也绝不误记为有效命中。
+void TR_Bait_CancelPendingOnPunchLock(int tank)
+{
+    if (tank < 1 || tank > MaxClients)
+    {
+        return;
+    }
+    TR_Bait_CancelTimer(tank);
+    TR_Bait_ClearMeleeToken(tank);
+    if (g_iActiveNativeClawTank == tank)
+    {
+        g_iActiveNativeClawTank = 0;
+        g_iActiveNativeClawLifeGen = 0;
+        g_iActiveNativeClawAttackGen = 0;
+    }
+    if (!g_NativeBait[tank].pending)
+    {
+        return;
+    }
+    g_NativeBait[tank].pending = false;
+    g_NativeBait[tank].qualified = false;
+    g_NativeBait[tank].isGroundPound = false;
+    g_NativeBait[tank].settled = false;
+    g_NativeBait[tank].hitSurvivor = false;
+    g_NativeBait[tank].triggeredByProp = false;
+    g_NativeBait[tank].intendedHumanUid = 0;
+    g_NativeBait[tank].causeKind = TR_BAIT_CAUSE_NONE;
+    g_NativeBait[tank].firstHitVictim = 0;
+    g_NativeBait[tank].hitMask = 0;
+    g_NativeBait[tank].swingStartTick = 0;
+    g_NativeBait[tank].lastSettleTick = 0;
+    g_NativeBait[tank].swingStartTime = 0.0;
+    g_NativeBait[tank].firstSettleTime = 0.0;
+    g_NativeBait[tank].lastSettleTime = 0.0;
+}
+
+void TR_Bait_CancelReplicaPendingOnPunchLock(int slot)
+{
+    if (slot < 0 || slot >= TR_BAIT_REPLICA_SLOTS || !g_ReplicaBait[slot].pending)
+    {
+        return;
+    }
+    g_ReplicaBait[slot].pending = false;
+    g_ReplicaBait[slot].qualified = false;
+    g_ReplicaBait[slot].settled = false;
+    g_ReplicaBait[slot].hitSurvivor = false;
+    g_ReplicaBait[slot].intendedHumanUid = 0;
+    g_ReplicaBait[slot].firstHitVictim = 0;
+    g_ReplicaBait[slot].hitMask = 0;
+}
+
 void TR_Bait_ResetNativeTank(int tank)
 {
     if (tank < 1 || tank > MaxClients)
@@ -764,6 +970,7 @@ void TR_Bait_OnNativeTankTracked(int tank)
     TR_NativeBaitState empty;
     g_iTankLifeGen[tank] = ++g_iNextTankLifeGen;
     empty.lifeGen = g_iTankLifeGen[tank];
+    empty.tankUid = IsClientInGame(tank) ? GetClientUserId(tank) : 0;
     g_NativeBait[tank] = empty;
 }
 
@@ -809,7 +1016,101 @@ void TR_Bait_ResetAll()
     g_bActiveReplicaTargetKilledByOther = false;
 }
 
-// ---------------------------------------------------------------- 原版 AI Tank 出拳取样（严格实证因果，零猜测兜底）
+// ---------------------------------------------------------------- 命中记录与严格拳击归属校验（防投石/道具伤害误否决）
+void TR_Bait_RecordNativeHit(int tank, int victim, int hitBit)
+{
+    if (tank < 1 || tank > MaxClients || !g_NativeBait[tank].pending)
+    {
+        return;
+    }
+    if (g_iTankLifeGen[tank] != g_NativeBait[tank].lifeGen
+        || !IsClientInGame(tank)
+        || GetClientUserId(tank) != g_NativeBait[tank].tankUid)
+    {
+        return;
+    }
+    if (!TR_Bait_IsSurvivorTeamClient(victim))
+    {
+        return;
+    }
+    g_NativeBait[tank].hitMask |= hitBit;
+    if (!g_NativeBait[tank].hitSurvivor)
+    {
+        g_NativeBait[tank].hitSurvivor = true;
+        g_NativeBait[tank].firstHitVictim = victim;
+    }
+}
+
+void TR_Bait_RecordReplicaHit(int slot, int victim, int hitBit)
+{
+    if (slot < 0 || slot >= TR_BAIT_REPLICA_SLOTS || !g_ReplicaBait[slot].pending)
+    {
+        return;
+    }
+    if (!TR_Bait_IsSurvivorTeamClient(victim))
+    {
+        return;
+    }
+    g_ReplicaBait[slot].hitMask |= hitBit;
+    if (!g_ReplicaBait[slot].hitSurvivor)
+    {
+        g_ReplicaBait[slot].hitSurvivor = true;
+        g_ReplicaBait[slot].firstHitVictim = victim;
+    }
+}
+
+// 若实体为有效非玩家实体且类名不是 weapon_tank_claw / tank_claw，则属于外部非爪击实体（如 tank_rock、prop_physics、inferno 等）
+bool TR_Bait_IsNonClawHazardEntity(int entity)
+{
+    if (entity <= MaxClients || !IsValidEntity(entity))
+    {
+        return false;
+    }
+    return !TR_IsClawDamageEntity(entity);
+}
+
+bool TR_Bait_IsClawWeaponName(const char[] weapon, bool allowEmptyInSyncStack)
+{
+    if (weapon[0] == '\0')
+    {
+        return allowEmptyInSyncStack;
+    }
+    return StrEqual(weapon, "tank_claw", false)
+        || StrEqual(weapon, "weapon_tank_claw", false)
+        || StrEqual(weapon, "claw", false);
+}
+
+// 判定一次 SDKHooks 伤害是否真实归属于该原版 AI Tank 的本次拳击/砸地拳（排除首石禁拳拦截、投石 tank_rock、物理道具与燃烧/坠落伤害）
+bool TR_Bait_IsNativeClawSdkDamage(int tank, int victim, int attacker, int inflictor, int weapon, int damagetype)
+{
+    if (attacker != tank || tank < 1 || tank > MaxClients || !TR_IsAiTank(tank))
+    {
+        return false;
+    }
+    if ((damagetype & (DMG_BURN | DMG_FALL | DMG_DROWN)) != 0)
+    {
+        return false;
+    }
+    float now = GetGameTime();
+    if (TR_BaitRockIsPunchLocked(tank) || TR_FirstRockClawGuard(tank, now, true) || TR_ClawPolicyBlocks(tank, now, victim))
+    {
+        return false;
+    }
+    if (TR_Bait_IsNonClawHazardEntity(weapon) || TR_Bait_IsNonClawHazardEntity(inflictor))
+    {
+        return false;
+    }
+    if (TR_IsClawDamageEntity(weapon) || TR_IsClawDamageEntity(inflictor))
+    {
+        return true;
+    }
+    // 无独立武器实体句柄时（如 GroundPound 震击 inflictor == tank），仅在同步 DoSwing/GroundPound 栈内认定为爪击伤害
+    return g_iActiveNativeClawTank == tank
+        && g_NativeBait[tank].lifeGen == g_iActiveNativeClawLifeGen
+        && g_NativeBait[tank].attackGen == g_iActiveNativeClawAttackGen;
+}
+
+// ---------------------------------------------------------------- 原版 AI Tank 出拳取样与完整窗口结算状态机
 bool TR_Bait_ConsumeVerifiedNativeCause(int tank, int &outCauseKind, int &outHuman, float &outEdgeDist, bool &outIsProp)
 {
     outCauseKind = TR_BAIT_CAUSE_NONE;
@@ -863,31 +1164,153 @@ bool TR_Bait_ConsumeVerifiedNativeCause(int tank, int &outCauseKind, int &outHum
     return true;
 }
 
+// 统一结算当前原版挥拳代次；返回 true 表示已对该 Tank 执行骗拳处死
+bool TR_Bait_FinalizeNativeAttack(int tank, const char[] evalSource)
+{
+    if (tank < 1 || tank > MaxClients)
+    {
+        return false;
+    }
+    TR_Bait_CancelTimer(tank);
+    if (!g_NativeBait[tank].pending)
+    {
+        return false;
+    }
+
+    int lifeGen = g_NativeBait[tank].lifeGen;
+    int tankUid = g_NativeBait[tank].tankUid;
+    int attackGen = g_NativeBait[tank].attackGen;
+    int lastSlayed = g_NativeBait[tank].lastSlayedAttackGen;
+    int intendedHumanUid = g_NativeBait[tank].intendedHumanUid;
+    int causeKind = g_NativeBait[tank].causeKind;
+    int firstHitVictim = g_NativeBait[tank].firstHitVictim;
+    int hitMask = g_NativeBait[tank].hitMask;
+    bool qualified = g_NativeBait[tank].qualified;
+    bool isGroundPound = g_NativeBait[tank].isGroundPound;
+    bool settled = g_NativeBait[tank].settled;
+    bool hitSurvivor = g_NativeBait[tank].hitSurvivor;
+    bool triggeredByProp = g_NativeBait[tank].triggeredByProp;
+
+    // 干净关闭本轮待结算状态，重置本轮字段以备后续新一轮挥拳独立判定（保留 lifeGen / tankUid / lastSlayedAttackGen）
+    g_NativeBait[tank].pending = false;
+    g_NativeBait[tank].qualified = false;
+    g_NativeBait[tank].isGroundPound = false;
+    g_NativeBait[tank].settled = false;
+    g_NativeBait[tank].hitSurvivor = false;
+    g_NativeBait[tank].triggeredByProp = false;
+    g_NativeBait[tank].intendedHumanUid = 0;
+    g_NativeBait[tank].causeKind = TR_BAIT_CAUSE_NONE;
+    g_NativeBait[tank].firstHitVictim = 0;
+    g_NativeBait[tank].hitMask = 0;
+    g_NativeBait[tank].swingStartTick = 0;
+    g_NativeBait[tank].lastSettleTick = 0;
+    g_NativeBait[tank].swingStartTime = 0.0;
+    g_NativeBait[tank].firstSettleTime = 0.0;
+    g_NativeBait[tank].lastSettleTime = 0.0;
+
+    if (!TR_BaitPunchEnabled() || !TR_IsAiTank(tank))
+    {
+        return false;
+    }
+    if (g_iTankLifeGen[tank] != lifeGen || GetClientUserId(tank) != tankUid)
+    {
+        return false;
+    }
+    if (lastSlayed == attackGen)
+    {
+        return false;
+    }
+
+    if (triggeredByProp)
+    {
+        g_iStatBaitPunchExcludedObstacle++;
+        TR_LogEvent("骗拳排除（原版道具/门接触因果）：Tank#%d life=%d atk=%d 结算=%s",
+            tank, lifeGen, attackGen, evalSource);
+        return false;
+    }
+    if (!qualified || !settled)
+    {
+        return false;
+    }
+
+    // 命中否决（Hit Veto）：本次挥拳已打中任意生还者（含真人与生还者 Bot），绝不处死，继续存活至下次挥空
+    if (hitSurvivor)
+    {
+        g_iStatBaitPunchBlockedDeath++;
+        TR_LogEvent("骗拳命中免死（原版）：Tank#%d life=%d atk=%d 砸地=%d 命中生还者=#%d 途径掩码=0x%X 目标真人uid=%d 结算=%s",
+            tank, lifeGen, attackGen, isGroundPound ? 1 : 0, firstHitVictim, hitMask, intendedHumanUid, evalSource);
+        return false;
+    }
+
+    if (TR_HasNativeRockInFlight(tank))
+    {
+        TR_LogEvent("骗拳跳过（原版存在未结算投石/原石）：Tank#%d life=%d atk=%d", tank, lifeGen, attackGen);
+        return false;
+    }
+
+    g_NativeBait[tank].lastSlayedAttackGen = attackGen;
+    g_iStatBaitPunchSlaysNative++;
+    TR_Log("骗拳处死生效（原版）：Tank#%d userid=%d life=%d atk=%d cause=%d 砸地=%d 命中=0 目标真人uid=%d 结算=%s",
+        tank, tankUid, lifeGen, attackGen, causeKind, isGroundPound ? 1 : 0, intendedHumanUid, evalSource);
+    TR_KillTank(tank, "骗拳处死", true);
+    return true;
+}
+
 void TR_Bait_BeginNativeSwing(int tank, bool isGroundPound, const char[] source)
 {
     if (!TR_BaitPunchEnabled() || !TR_IsAiTank(tank))
     {
         return;
     }
-    if (g_iTankLifeGen[tank] <= 0)
+    if (TR_BaitRockIsPunchLocked(tank))
+    {
+        TR_Bait_CancelPendingOnPunchLock(tank);
+        return;
+    }
+    int tankUid = GetClientUserId(tank);
+    if (g_iTankLifeGen[tank] <= 0 || g_NativeBait[tank].tankUid != tankUid)
     {
         TR_Bait_OnNativeTankTracked(tank);
     }
 
     float now = GetGameTime();
-    // 同一记出拳的前摇期可能依次触发 OnSwingStart / DoAnimationEvent / GroundPound，合并为同一 attackGen
-    if (g_NativeBait[tank].pending && (now - g_NativeBait[tank].swingStartTime) < 0.30)
+    int tick = GetGameTickCount();
+
+    if (g_NativeBait[tank].pending)
     {
-        if (isGroundPound)
+        // 1) 同一记出拳起手同帧/相邻帧先后触发 HAND_ATTACK(33/34) 与 L4D_OnSwingStart，且尚未进入伤害结算帧：合并为同一 attackGen
+        if (!g_NativeBait[tank].settled
+            && (tick - g_NativeBait[tank].swingStartTick) <= 2
+            && (now - g_NativeBait[tank].swingStartTime) <= 0.05)
         {
-            g_NativeBait[tank].isGroundPound = true;
+            if (isGroundPound)
+            {
+                g_NativeBait[tank].isGroundPound = true;
+            }
+            return;
         }
-        return;
+
+        // 2) 上一记挥拳已进入 DoSwing/GroundPound 伤害结算阶段，高攻速下新一拳起手先于缓冲定时器到达：
+        //    立即对上一轮执行完整收口结算（若上一轮空拳则立即处死并返回；若上一轮命中免死则结清后继续开启新一轮）
+        if (g_NativeBait[tank].settled)
+        {
+            if (TR_Bait_FinalizeNativeAttack(tank, "NextSwingStart"))
+            {
+                return;
+            }
+        }
+        else
+        {
+            // 3) 上一轮前摇中途被打断（从未进入伤害阶段），清理旧定时器并开启新一轮
+            TR_Bait_CancelTimer(tank);
+        }
     }
 
-    TR_Bait_CancelTimer(tank);
+    TR_Bait_EnsureAllClientDamageHooks();
+
     int attackGen = ++g_iNextAttackGen;
     g_NativeBait[tank].lifeGen = g_iTankLifeGen[tank];
+    g_NativeBait[tank].tankUid = tankUid;
     g_NativeBait[tank].attackGen = attackGen;
     g_NativeBait[tank].pending = true;
     g_NativeBait[tank].qualified = false;
@@ -895,11 +1318,15 @@ void TR_Bait_BeginNativeSwing(int tank, bool isGroundPound, const char[] source)
     g_NativeBait[tank].settled = false;
     g_NativeBait[tank].hitSurvivor = false;
     g_NativeBait[tank].triggeredByProp = false;
-    g_NativeBait[tank].killedAnySurvivor = false;
     g_NativeBait[tank].intendedHumanUid = 0;
     g_NativeBait[tank].causeKind = TR_BAIT_CAUSE_NONE;
+    g_NativeBait[tank].firstHitVictim = 0;
+    g_NativeBait[tank].hitMask = 0;
+    g_NativeBait[tank].swingStartTick = tick;
+    g_NativeBait[tank].lastSettleTick = 0;
     g_NativeBait[tank].swingStartTime = now;
     g_NativeBait[tank].firstSettleTime = 0.0;
+    g_NativeBait[tank].lastSettleTime = 0.0;
 
     int causeKind = TR_BAIT_CAUSE_NONE;
     int human = 0;
@@ -936,15 +1363,57 @@ void TR_Bait_ScheduleNativeEval(int tank, float delay)
     g_NativeBait[tank].evalTimer = CreateTimer(delay, TR_Bait_TimerEvalNative, pack, TIMER_FLAG_NO_MAPCHANGE | TIMER_DATA_HNDL_CLOSE);
 }
 
+float TR_Bait_GetSwingDuration()
+{
+    if (g_cvBaitTankSwingDur == null)
+    {
+        g_cvBaitTankSwingDur = FindConVar("tank_swing_duration");
+    }
+    return (g_cvBaitTankSwingDur != null && g_cvBaitTankSwingDur.FloatValue > 0.0)
+        ? g_cvBaitTankSwingDur.FloatValue : 0.20;
+}
+
+float TR_Bait_GetMaxSwingLifecycleSpan()
+{
+    if (g_cvBaitTankWindup == null)
+    {
+        g_cvBaitTankWindup = FindConVar("tank_windup_time");
+    }
+    float windup = (g_cvBaitTankWindup != null && g_cvBaitTankWindup.FloatValue >= 0.0)
+        ? g_cvBaitTankWindup.FloatValue : 0.50;
+    float span = windup + TR_Bait_GetSwingDuration() + 1.0;
+    return span > 2.0 ? span : 2.0;
+}
+
 void TR_Bait_OnNativeSwingPre(int tank, bool isGroundPound)
 {
     if (!TR_BaitPunchEnabled() || !TR_IsAiTank(tank))
     {
         return;
     }
-    if (!g_NativeBait[tank].pending || (GetGameTime() - g_NativeBait[tank].swingStartTime) > 1.5)
+    if (TR_BaitRockIsPunchLocked(tank))
     {
-        // 若此前未捕获动画开始（例如直接进入砸地拳结算），在此兜底打开 attackGen
+        TR_Bait_CancelPendingOnPunchLock(tank);
+        return;
+    }
+    TR_Bait_EnsureAllClientDamageHooks();
+
+    float now = GetGameTime();
+    int tick = GetGameTickCount();
+    bool inContinuousScan = (g_NativeBait[tank].lastSettleTick > 0
+        && (tick - g_NativeBait[tank].lastSettleTick) <= 3
+        && (now - g_NativeBait[tank].lastSettleTime) <= 0.10);
+
+    if (!g_NativeBait[tank].pending)
+    {
+        // 若此前未捕获起手动画（如热加载后首帧或直接进入 GroundPound），仅在非连续尾帧时兜底开启 attackGen
+        if (!inContinuousScan)
+        {
+            TR_Bait_BeginNativeSwing(tank, isGroundPound, isGroundPound ? "GroundPound_Pre" : "DoSwing_Pre");
+        }
+    }
+    else if (!inContinuousScan && (now - g_NativeBait[tank].swingStartTime) > TR_Bait_GetMaxSwingLifecycleSpan())
+    {
         TR_Bait_BeginNativeSwing(tank, isGroundPound, isGroundPound ? "GroundPound_Pre" : "DoSwing_Pre");
     }
     else if (isGroundPound)
@@ -952,25 +1421,22 @@ void TR_Bait_OnNativeSwingPre(int tank, bool isGroundPound)
         g_NativeBait[tank].isGroundPound = true;
     }
 
-    g_iActiveNativeClawTank = tank;
-    g_iActiveNativeClawLifeGen = g_NativeBait[tank].lifeGen;
-    g_iActiveNativeClawAttackGen = g_NativeBait[tank].attackGen;
+    if (g_NativeBait[tank].pending)
+    {
+        g_iActiveNativeClawTank = tank;
+        g_iActiveNativeClawLifeGen = g_NativeBait[tank].lifeGen;
+        g_iActiveNativeClawAttackGen = g_NativeBait[tank].attackGen;
+    }
 }
 
 void TR_Bait_OnNativePlayerHit(int tank, int player)
 {
-    if (tank < 1 || tank > MaxClients || !g_NativeBait[tank].pending)
-    {
-        return;
-    }
-    if (TR_IsSurvivor(player))
-    {
-        g_NativeBait[tank].hitSurvivor = true;
-    }
+    TR_Bait_RecordNativeHit(tank, player, TR_BAIT_HIT_CLAW_CB);
 }
 
 void TR_Bait_OnNativeSwingPost(int tank, bool isGroundPound)
 {
+    #pragma unused isGroundPound
     g_iActiveNativeClawTank = 0;
     g_iActiveNativeClawLifeGen = 0;
     g_iActiveNativeClawAttackGen = 0;
@@ -979,30 +1445,39 @@ void TR_Bait_OnNativeSwingPost(int tank, bool isGroundPound)
     {
         return;
     }
-    if (g_iTankLifeGen[tank] != g_NativeBait[tank].lifeGen)
+    if (TR_BaitRockIsPunchLocked(tank))
+    {
+        TR_Bait_CancelPendingOnPunchLock(tank);
+        return;
+    }
+    if (g_iTankLifeGen[tank] != g_NativeBait[tank].lifeGen
+        || !IsClientInGame(tank)
+        || GetClientUserId(tank) != g_NativeBait[tank].tankUid)
     {
         return;
     }
 
     float now = GetGameTime();
-    bool firstSettle = !g_NativeBait[tank].settled;
-    g_NativeBait[tank].settled = true;
-    if (firstSettle)
+    if (!g_NativeBait[tank].settled)
     {
+        g_NativeBait[tank].settled = true;
         g_NativeBait[tank].firstSettleTime = now;
     }
+    g_NativeBait[tank].lastSettleTime = now;
+    g_NativeBait[tank].lastSettleTick = GetGameTickCount();
 
-    // 等待本次有效扫描窗口完全结束再结算，避免第 1 帧挥空误杀而后续帧实际击杀生还者（含 Bot）
-    float delay = 0.05;
-    if (!isGroundPound && !g_NativeBait[tank].hitSurvivor)
+    // 无论当前是否已命中、普通挥拳还是砸地拳，一律等待整次有效扫描窗口（tank_swing_duration）
+    // 及尾帧同帧/次帧回调缓冲完全结束后再统一结算：
+    //   1) 防止首帧未中提前处死而漏掉后续扫掠帧命中；
+    //   2) 防止首帧已中但提前关闭 pending，导致后续 DoSwing 扫掠尾帧被误拆成“新一轮空拳”冤杀存活 Tank。
+    float tickBuf = TR_TickInterval() * 3.0;
+    float settleBuffer = tickBuf > 0.06 ? tickBuf : 0.06;
+    float swingDur = TR_Bait_GetSwingDuration();
+    float delay = settleBuffer;
+    float remaining = (g_NativeBait[tank].firstSettleTime + swingDur + settleBuffer) - now;
+    if (remaining > delay)
     {
-        ConVar cvDur = FindConVar("tank_swing_duration");
-        float swingDur = (cvDur != null && cvDur.FloatValue > 0.0) ? cvDur.FloatValue : 0.20;
-        float remaining = (g_NativeBait[tank].firstSettleTime + swingDur + 0.04) - now;
-        if (remaining > delay)
-        {
-            delay = remaining;
-        }
+        delay = remaining;
     }
     TR_Bait_ScheduleNativeEval(tank, delay);
 }
@@ -1023,55 +1498,16 @@ public Action TR_Bait_TimerEvalNative(Handle timer, DataPack pack)
     {
         g_NativeBait[tank].evalTimer = null;
     }
-    if (!TR_BaitPunchEnabled() || !TR_IsAiTank(tank))
-    {
-        return Plugin_Stop;
-    }
-    if (g_iTankLifeGen[tank] != lifeGen || g_NativeBait[tank].lifeGen != lifeGen || g_NativeBait[tank].attackGen != attackGen)
-    {
-        return Plugin_Stop;
-    }
-    if (g_NativeBait[tank].lastSlayedAttackGen == attackGen)
+    if (g_NativeBait[tank].lifeGen != lifeGen || g_NativeBait[tank].attackGen != attackGen)
     {
         return Plugin_Stop;
     }
 
-    g_NativeBait[tank].pending = false;
-
-    if (g_NativeBait[tank].triggeredByProp)
-    {
-        g_iStatBaitPunchExcludedObstacle++;
-        TR_LogEvent("骗拳排除（原版道具/门接触因果）：Tank#%d life=%d atk=%d", tank, lifeGen, attackGen);
-        return Plugin_Stop;
-    }
-    if (!g_NativeBait[tank].qualified || !g_NativeBait[tank].settled)
-    {
-        return Plugin_Stop;
-    }
-    if (g_NativeBait[tank].killedAnySurvivor)
-    {
-        g_iStatBaitPunchBlockedDeath++;
-        TR_LogEvent("骗拳不处死（原版本击造成生还者死亡）：Tank#%d life=%d atk=%d", tank, lifeGen, attackGen);
-        return Plugin_Stop;
-    }
-
-    if (TR_HasNativeRockInFlight(tank))
-    {
-        TR_LogEvent("骗拳跳过（原版存在未结算投石/原石）：Tank#%d life=%d atk=%d", tank, lifeGen, attackGen);
-        return Plugin_Stop;
-    }
-    g_NativeBait[tank].lastSlayedAttackGen = attackGen;
-    g_iStatBaitPunchSlaysNative++;
-    TR_Log("骗拳处死生效（原版）：Tank#%d userid=%d life=%d atk=%d cause=%d 砸地=%d 命中=%d 目标真人uid=%d",
-        tank, userid, lifeGen, attackGen, g_NativeBait[tank].causeKind,
-        g_NativeBait[tank].isGroundPound ? 1 : 0,
-        g_NativeBait[tank].hitSurvivor ? 1 : 0,
-        g_NativeBait[tank].intendedHumanUid);
-    TR_KillTank(tank, "骗拳处死", true);
+    TR_Bait_FinalizeNativeAttack(tank, "EvalTimer");
     return Plugin_Stop;
 }
 
-// ---------------------------------------------------------------- 容量补位 Tank 骗拳取样、世界归因与严格同步 damage guard
+// ---------------------------------------------------------------- 容量补位 Tank 骗拳取样、命中否决与严格同步 damage guard
 void TR_Bait_OnReplicaClawStart(int slot, int replicaEnt, int targetClient)
 {
     if (slot < 0 || slot >= TR_BAIT_REPLICA_SLOTS)
@@ -1088,8 +1524,10 @@ void TR_Bait_OnReplicaClawStart(int slot, int replicaEnt, int targetClient)
     g_ReplicaBait[slot].pending = true;
     g_ReplicaBait[slot].qualified = false;
     g_ReplicaBait[slot].settled = false;
-    g_ReplicaBait[slot].killedAnySurvivor = false;
+    g_ReplicaBait[slot].hitSurvivor = false;
     g_ReplicaBait[slot].intendedHumanUid = 0;
+    g_ReplicaBait[slot].firstHitVictim = 0;
+    g_ReplicaBait[slot].hitMask = 0;
 
     if (!TR_BaitPunchEnabled())
     {
@@ -1116,6 +1554,7 @@ void TR_Bait_BeginReplicaClawDamage(int slot, int targetClient)
     {
         return;
     }
+    TR_Bait_EnsureAllClientDamageHooks();
     g_iActiveReplicaClawSlot = slot;
     g_iActiveReplicaClawLifeGen = g_ReplicaBait[slot].lifeGen;
     g_iActiveReplicaClawAttackGen = g_ReplicaBait[slot].attackGen;
@@ -1123,6 +1562,23 @@ void TR_Bait_BeginReplicaClawDamage(int slot, int targetClient)
     g_iActiveReplicaClawTargetUid = (targetClient >= 1 && targetClient <= MaxClients && IsClientInGame(targetClient))
         ? GetClientUserId(targetClient) : 0;
     g_bActiveReplicaTargetKilledByOther = false;
+}
+
+// 补位 Tank 近战几何、射线与朝向门均已通过并实际对目标生还者执行爪击/击退（覆盖 god 无敌零扣血场景）
+void TR_Bait_OnReplicaPlayerHit(int slot, int targetClient)
+{
+    if (slot >= 0 && slot < TR_BAIT_REPLICA_SLOTS
+        && slot == g_iActiveReplicaClawSlot
+        && g_ReplicaBait[slot].lifeGen == g_iActiveReplicaClawLifeGen
+        && g_ReplicaBait[slot].attackGen == g_iActiveReplicaClawAttackGen
+        && !g_bActiveReplicaTargetKilledByOther
+        && targetClient == g_iActiveReplicaClawTarget
+        && g_iActiveReplicaClawTargetUid > 0
+        && targetClient >= 1 && targetClient <= MaxClients
+        && GetClientOfUserId(g_iActiveReplicaClawTargetUid) == targetClient)
+    {
+        TR_Bait_RecordReplicaHit(slot, targetClient, TR_BAIT_HIT_CLAW_CB);
+    }
 }
 
 void TR_Bait_EndReplicaClawDamage(int slot, int targetClient, bool targetWasAliveBefore)
@@ -1139,8 +1595,7 @@ void TR_Bait_EndReplicaClawDamage(int slot, int targetClient, bool targetWasAliv
         && GetClientOfUserId(g_iActiveReplicaClawTargetUid) == targetClient
         && (!IsClientInGame(targetClient) || !IsPlayerAlive(targetClient)))
     {
-        // 双重保险：仅针对本次世界归因调用的精确目标且未被其他攻击者击杀时生效
-        g_ReplicaBait[slot].killedAnySurvivor = true;
+        TR_Bait_RecordReplicaHit(slot, targetClient, TR_BAIT_HIT_PLAYER_DEATH);
     }
     g_iActiveReplicaClawSlot = -1;
     g_iActiveReplicaClawLifeGen = 0;
@@ -1159,10 +1614,21 @@ bool TR_Bait_OnReplicaClawSettled(int slot, int replicaEnt)
 
     int lifeGen = g_ReplicaBait[slot].lifeGen;
     int attackGen = g_ReplicaBait[slot].attackGen;
+    int intendedHumanUid = g_ReplicaBait[slot].intendedHumanUid;
+    int firstHitVictim = g_ReplicaBait[slot].firstHitVictim;
+    int hitMask = g_ReplicaBait[slot].hitMask;
+    bool qualified = g_ReplicaBait[slot].qualified;
+    bool hitSurvivor = g_ReplicaBait[slot].hitSurvivor;
+
     g_ReplicaBait[slot].settled = true;
     g_ReplicaBait[slot].pending = false;
+    g_ReplicaBait[slot].qualified = false;
+    g_ReplicaBait[slot].hitSurvivor = false;
+    g_ReplicaBait[slot].intendedHumanUid = 0;
+    g_ReplicaBait[slot].firstHitVictim = 0;
+    g_ReplicaBait[slot].hitMask = 0;
 
-    if (!TR_BaitPunchEnabled() || !g_ReplicaBait[slot].qualified)
+    if (!TR_BaitPunchEnabled() || !qualified)
     {
         return false;
     }
@@ -1170,10 +1636,13 @@ bool TR_Bait_OnReplicaClawSettled(int slot, int replicaEnt)
     {
         return false;
     }
-    if (g_ReplicaBait[slot].killedAnySurvivor)
+
+    // 命中否决（Hit Veto）：补位 Tank 本次拳击已打中生还者，绝不处死，继续存活至下次近距朝玩家挥空
+    if (hitSurvivor)
     {
         g_iStatBaitPunchBlockedDeath++;
-        TR_LogEvent("骗拳不处死（补位本击造成生还者死亡）：slot=%d ent=%d life=%d atk=%d", slot, replicaEnt, lifeGen, attackGen);
+        TR_LogEvent("骗拳命中免死（补位）：slot=%d ent=%d life=%d atk=%d 命中生还者=#%d 途径掩码=0x%X 目标真人uid=%d",
+            slot, replicaEnt, lifeGen, attackGen, firstHitVictim, hitMask, intendedHumanUid);
         return false;
     }
 
@@ -1184,15 +1653,109 @@ bool TR_Bait_OnReplicaClawSettled(int slot, int replicaEnt)
     }
     g_ReplicaBait[slot].lastSlayedAttackGen = attackGen;
     g_iStatBaitPunchSlaysReplica++;
-    TR_Log("骗拳处死生效（补位）：slot=%d ent=%d life=%d atk=%d 目标真人uid=%d",
-        slot, replicaEnt, lifeGen, attackGen, g_ReplicaBait[slot].intendedHumanUid);
+    TR_Log("骗拳处死生效（补位）：slot=%d ent=%d life=%d atk=%d 命中=0 目标真人uid=%d",
+        slot, replicaEnt, lifeGen, attackGen, intendedHumanUid);
     return true;
 }
 
-// ---------------------------------------------------------------- 生还者（含 Bot）死亡归因（严格防同调用栈串台）
-void TR_Bait_OnSurvivorDeath(int victim, int attacker, const char[] weapon)
+// ---------------------------------------------------------------- SDKHooks 与游戏事件多路命中归因（严格防同调用栈串台与非拳击伤害误判）
+public Action TR_Bait_OnTakeDamageAlive(int victim, int &attacker, int &inflictor, float &damage,
+    int &damagetype, int &weapon, float damageForce[3], float damagePosition[3], int damagecustom)
 {
-    if (victim < 1 || victim > MaxClients || !IsClientInGame(victim) || GetClientTeam(victim) != 2)
+    #pragma unused damageForce, damagePosition, damagecustom
+    TR_BaitRockOnTakeDamageAlive(victim, inflictor, weapon);
+    if (!TR_Bait_IsSurvivorTeamClient(victim))
+    {
+        return Plugin_Continue;
+    }
+
+    // 骗饼待决锁拳兜底伤害拦截（与骗拳开关解耦）：严格限定 weapon_tank_claw / tank_claw，绝不误拦在飞 tank_rock
+    if (attacker >= 1 && attacker <= MaxClients && TR_BaitRockIsPunchLocked(attacker)
+        && TR_IsStrictTankClawDamage(attacker, inflictor, weapon, damagetype))
+    {
+        TR_BaitRockNotePunchBlocked(attacker, "OnTakeDamageAlive");
+        TR_Bait_CancelPendingOnPunchLock(attacker);
+        damage = 0.0;
+        return Plugin_Handled;
+    }
+
+    if (!TR_BaitPunchEnabled())
+    {
+        return Plugin_Continue;
+    }
+
+    // 1) 同步容量补位拳击上下文：仅匹配精确目标实例且为世界归因近战伤害
+    if (g_iActiveReplicaClawSlot >= 0 && g_iActiveReplicaClawSlot < TR_BAIT_REPLICA_SLOTS)
+    {
+        int s = g_iActiveReplicaClawSlot;
+        if (g_ReplicaBait[s].lifeGen == g_iActiveReplicaClawLifeGen
+            && g_ReplicaBait[s].attackGen == g_iActiveReplicaClawAttackGen
+            && victim == g_iActiveReplicaClawTarget
+            && g_iActiveReplicaClawTargetUid > 0
+            && GetClientUserId(victim) == g_iActiveReplicaClawTargetUid)
+        {
+            if (attacker == 0 && !TR_Bait_IsNonClawHazardEntity(inflictor) && !g_bActiveReplicaTargetKilledByOther)
+            {
+                TR_Bait_RecordReplicaHit(s, victim, TR_BAIT_HIT_TAKEDAMAGE);
+                return Plugin_Continue;
+            }
+        }
+    }
+
+    // 2) 原版 AI Tank 爪击/砸地拳有效伤害（OnTakeDamageAlive 仅在未被 OnTakeDamage Pre 拦截时触发）
+    if (attacker >= 1 && attacker <= MaxClients && g_NativeBait[attacker].pending
+        && (g_iActiveNativeClawTank == attacker || g_NativeBait[attacker].settled)
+        && TR_Bait_IsNativeClawSdkDamage(attacker, victim, attacker, inflictor, weapon, damagetype))
+    {
+        TR_Bait_RecordNativeHit(attacker, victim, TR_BAIT_HIT_TAKEDAMAGE);
+    }
+    return Plugin_Continue;
+}
+
+public void TR_Bait_OnTakeDamagePost(int victim, int attacker, int inflictor, float damage,
+    int damagetype, int weapon, const float damageForce[3], const float damagePosition[3])
+{
+    #pragma unused damageForce, damagePosition
+    if (!TR_BaitPunchEnabled() || !TR_Bait_IsSurvivorTeamClient(victim))
+    {
+        return;
+    }
+    bool effectiveHit = (damage > 0.0) || ((GetEntityFlags(victim) & FL_GODMODE) != 0);
+    if (!effectiveHit)
+    {
+        return;
+    }
+
+    // 1) 同步容量补位拳击上下文
+    if (g_iActiveReplicaClawSlot >= 0 && g_iActiveReplicaClawSlot < TR_BAIT_REPLICA_SLOTS)
+    {
+        int s = g_iActiveReplicaClawSlot;
+        if (g_ReplicaBait[s].lifeGen == g_iActiveReplicaClawLifeGen
+            && g_ReplicaBait[s].attackGen == g_iActiveReplicaClawAttackGen
+            && victim == g_iActiveReplicaClawTarget
+            && g_iActiveReplicaClawTargetUid > 0
+            && GetClientUserId(victim) == g_iActiveReplicaClawTargetUid)
+        {
+            if (attacker == 0 && !TR_Bait_IsNonClawHazardEntity(inflictor) && !g_bActiveReplicaTargetKilledByOther)
+            {
+                TR_Bait_RecordReplicaHit(s, victim, TR_BAIT_HIT_TAKEDAMAGE);
+                return;
+            }
+        }
+    }
+
+    // 2) 原版 AI Tank 爪击/砸地拳 Post 伤害兜底
+    if (attacker >= 1 && attacker <= MaxClients && g_NativeBait[attacker].pending
+        && (g_iActiveNativeClawTank == attacker || g_NativeBait[attacker].settled)
+        && TR_Bait_IsNativeClawSdkDamage(attacker, victim, attacker, inflictor, weapon, damagetype))
+    {
+        TR_Bait_RecordNativeHit(attacker, victim, TR_BAIT_HIT_TAKEDAMAGE);
+    }
+}
+
+void TR_Bait_AttributeSurvivorEvent(int victim, int attacker, const char[] weapon, int hitBit)
+{
+    if (!TR_Bait_IsSurvivorTeamClient(victim))
     {
         return;
     }
@@ -1208,38 +1771,82 @@ void TR_Bait_OnSurvivorDeath(int victim, int attacker, const char[] weapon)
             && g_iActiveReplicaClawTargetUid > 0
             && victimUid == g_iActiveReplicaClawTargetUid)
         {
-            if (attacker == 0)
+            if (attacker == 0
+                && !StrEqual(weapon, "tank_rock", false)
+                && !StrEqual(weapon, "inferno", false)
+                && !StrEqual(weapon, "entityflame", false))
             {
-                g_ReplicaBait[s].killedAnySurvivor = true;
+                if (!g_bActiveReplicaTargetKilledByOther)
+                {
+                    TR_Bait_RecordReplicaHit(s, victim, hitBit);
+                }
                 return;
             }
-            // 同调用栈内该目标被非世界来源（例如其他 Tank/插件伤害）击杀，绝不误算到补位 Tank
-            g_bActiveReplicaTargetKilledByOther = true;
+            if (hitBit == TR_BAIT_HIT_PLAYER_DEATH && attacker != 0)
+            {
+                // 同调用栈内该目标被非世界来源（例如其他 Tank/插件伤害）击杀，绝不误算到补位 Tank
+                g_bActiveReplicaTargetKilledByOther = true;
+            }
         }
-        // 同调用栈内其他受害人死亡：绝不误算到补位 Tank，继续向下归因给真正攻击者
+        // 同调用栈内其他受害人事件：绝不误算到补位 Tank，继续向下归因给真正攻击者
     }
 
-    // 2) 同步原版 Tank 挥拳/砸地拳上下文：仅当攻击者就是当前挥拳的 Tank 且武器为拳击（或空）时归因
+    // 2) 同步原版 Tank 挥拳/砸地拳上下文：攻击者即当前挥拳 Tank 且武器为拳击（或空，排除 tank_rock 与 prop_*）
     if (g_iActiveNativeClawTank >= 1 && g_iActiveNativeClawTank <= MaxClients)
     {
         int t = g_iActiveNativeClawTank;
         if (attacker == t
             && g_NativeBait[t].lifeGen == g_iActiveNativeClawLifeGen
             && g_NativeBait[t].attackGen == g_iActiveNativeClawAttackGen
-            && (weapon[0] == '\0' || StrContains(weapon, "tank_claw", false) != -1 || StrEqual(weapon, "claw", false)))
+            && TR_Bait_IsClawWeaponName(weapon, true))
         {
-            g_NativeBait[t].killedAnySurvivor = true;
+            TR_Bait_RecordNativeHit(t, victim, hitBit);
             return;
         }
     }
 
-    // 3) 非同步但在待结算窗口内，明确由该 Tank 的拳击武器击杀任意生还者（含 Bot）
-    if (attacker >= 1 && attacker <= MaxClients && g_NativeBait[attacker].pending
+    // 3) 非同步但已进入本轮挥拳伤害结算期（settled==true）内，明确由该 Tank 的拳击武器命中任意生还者（含 Bot）
+    if (attacker >= 1 && attacker <= MaxClients
+        && g_NativeBait[attacker].pending
+        && g_NativeBait[attacker].settled
         && g_NativeBait[attacker].lifeGen == g_iTankLifeGen[attacker]
-        && (StrContains(weapon, "tank_claw", false) != -1 || StrEqual(weapon, "claw", false)))
+        && TR_Bait_IsClawWeaponName(weapon, false))
     {
-        g_NativeBait[attacker].killedAnySurvivor = true;
+        TR_Bait_RecordNativeHit(attacker, victim, hitBit);
     }
+}
+
+public void TR_Bait_EventPlayerHurt(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused name, dontBroadcast
+    if (!TR_BaitPunchEnabled())
+    {
+        return;
+    }
+    int victim = GetClientOfUserId(event.GetInt("userid"));
+    int attacker = GetClientOfUserId(event.GetInt("attacker"));
+    char weapon[64];
+    event.GetString("weapon", weapon, sizeof(weapon));
+    TR_Bait_AttributeSurvivorEvent(victim, attacker, weapon, TR_BAIT_HIT_PLAYER_HURT);
+}
+
+public void TR_Bait_EventPlayerIncapacitated(Event event, const char[] name, bool dontBroadcast)
+{
+    #pragma unused name, dontBroadcast
+    if (!TR_BaitPunchEnabled())
+    {
+        return;
+    }
+    int victim = GetClientOfUserId(event.GetInt("userid"));
+    int attacker = GetClientOfUserId(event.GetInt("attacker"));
+    char weapon[64];
+    event.GetString("weapon", weapon, sizeof(weapon));
+    TR_Bait_AttributeSurvivorEvent(victim, attacker, weapon, TR_BAIT_HIT_PLAYER_INCAP);
+}
+
+void TR_Bait_OnSurvivorDeath(int victim, int attacker, const char[] weapon)
+{
+    TR_Bait_AttributeSurvivorEvent(victim, attacker, weapon, TR_BAIT_HIT_PLAYER_DEATH);
 }
 
 // ---------------------------------------------------------------- Forward 钩子
@@ -1247,6 +1854,11 @@ public void L4D_OnSwingStart(int client, int weapon)
 {
     if (!TR_BaitPunchEnabled() || !TR_IsAiTank(client))
     {
+        return;
+    }
+    if (TR_BaitRockIsPunchLocked(client))
+    {
+        TR_Bait_CancelPendingOnPunchLock(client);
         return;
     }
     if (TR_IsClawDamageEntity(weapon))
@@ -1259,4 +1871,20 @@ public void L4D_TankClaw_GroundPound_Post(int tank, int claw)
 {
     #pragma unused claw
     TR_Bait_OnNativeSwingPost(tank, true);
+}
+
+// 补齐 L4D_TankClaw_OnPlayerHit_Pre 返回 Plugin_Handled（如 tankrun_claw_block_hit=1 仅阻挡击飞）时的爪击命中通知
+public void L4D_TankClaw_OnPlayerHit_PostHandled(int tank, int claw, int player)
+{
+    #pragma unused claw
+    if (!TR_FeatureEnabled() || !TR_BaitPunchEnabled())
+    {
+        return;
+    }
+    float now = GetGameTime();
+    if (TR_BaitRockIsPunchLocked(tank) || TR_FirstRockClawGuard(tank, now, true) || TR_ClawPolicyBlocks(tank, now, player))
+    {
+        return;
+    }
+    TR_Bait_RecordNativeHit(tank, player, TR_BAIT_HIT_CLAW_CB);
 }

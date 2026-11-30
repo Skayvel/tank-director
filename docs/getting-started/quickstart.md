@@ -19,8 +19,8 @@
 sm plugins list
 ```
 
-**通过**：出现 `Tank Run Control Center 2.2.11`。
-**不通过**：版本号不是 2.2.11 → 装错文件；插件根本不出现 → 看 [故障排查](../operations/troubleshooting.md)。
+**通过**：出现 `Tank Run Control Center 2.3.3`。
+**不通过**：版本号不是 2.3.3 → 装错文件；插件根本不出现 → 看 [故障排查](../operations/troubleshooting.md)。
 
 ## 2. 依赖状态
 
@@ -31,7 +31,7 @@ sm_tank_status
 **通过**，输出里应包含（实际措辞以你服务器为准，关键字段位置固定）：
 
 ```
-Tank Run 综合控制中心 v2.2.11 | 功能开关：开启
+Tank Run 综合控制中心 v2.3.3 | 功能开关：开启
 模式：tankrun | 地图：... | 难度：... | tick 间隔 0.0100 秒（100 tick）
 依赖：Left4DHooks=可用 | SDKHooks=可用 | Tank Run 脚本=已连接 Tank Run 模式脚本
 Tank：AI 0 只 / 玩家 0 只 | 自动生成：开（间隔 2 秒，上限 30）
@@ -52,7 +52,7 @@ Tank：AI 0 只 / 玩家 0 只 | 自动生成：开（间隔 2 秒，上限 30�
 - `武器入口禁拳：已加载` 表示 DHooks 签名匹配上了。显示「未加载」时首石仍有输入拦截路径，但第一道防线不存在。
 - `阶段：暂停` 在玩家离开安全区前是正常的。
 
-**通过标准**：插件自己在日志里也写了加载行。检查 `logs/tankrun_control.log` 第一行是 `插件已加载 v2.2.11`。
+**通过标准**：插件自己在日志里也写了加载行。检查 `logs/tankrun_control.log` 第一行是 `插件已加载 v2.3.3`。
 
 ## 3. 菜单
 
@@ -60,11 +60,11 @@ Tank：AI 0 只 / 玩家 0 只 | 自动生成：开（间隔 2 秒，上限 30�
 
 ```
 !tank
+!tank2
 ```
 
 **通过**：
-- 菜单标题是「Tank Run 综合控制中心」。
-- 能看到 11 个编号分节（1. Tank 生成与数量管理 … 11. 插件状态、兼容性与帮助）。
+- `!tank` 标题是「Tank Run 综合控制中心」，顶部提供跳转二号功能菜单入口，下方能看到 11 个编号分节；`!tank2` 打开二号功能菜单（模式选择 / 处死选择 / 锁定选择）并可跳回一号菜单。
 - 随便进一个分节，再按「返回上一级」能回来。
 - 分节里的参数行显示**当前实际值**，不是空白。
 
@@ -143,7 +143,7 @@ sm_tank_restore all
 
 ## 通过之后
 
-- 想知道每个菜单项和参数具体做什么：[v2.2.11 用户指南](../user-guide/control-center.md)
+- 想知道每个菜单项和参数具体做什么：[v2.3.3 用户指南](../user-guide/control-center.md)
 - 想系统验证某一项行为：[验收剧本](../user-guide/validation-playbook.md)
 - 遇到异常：[故障排查](../operations/troubleshooting.md)
 

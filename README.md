@@ -2,11 +2,10 @@
 
 [Left 4 Dead 2](https://store.steampowered.com/app/550/) **Tank Run** 模式的服务端插件，以及围绕它整理的研究笔记、接口文档与构建工具。
 
-- **控制中心**：让服主控制 AI Tank 何时出现、刷在哪里、满员后换掉哪一只、首次接敌是否严格优先投石，以及分阶段拳种/距离与投石视角控制。玩家用原版客户端即可加入。
-- **最新源码**：v2.3.0 集成测试版（插件显示 `2.3.0-test`）。[下载测试包](https://github.com/Skayvel/tank-director/releases/tag/v2.3.0-integrated-test)
-- **正式发行**：v2.2.11。[下载正式版](https://github.com/Skayvel/tank-director/releases/tag/v2.2.11)
+- **控制中心**：让服主控制 AI Tank 何时出现、刷在哪里、满员后换掉哪一只、首次接敌是否严格优先投石、分阶段拳种/距离与投石视角控制，以及二号规则菜单（`!tank2`：投石目标真实本体穿墙常亮描边、免友伤、取消涉水减速、死门模式、骗拳处死与近距骗石处死）和真人席位/挂机清位/团灭加速流程。玩家用原版客户端即可加入。
+- **正式发行**：**v2.3.3**。[下载正式版](https://github.com/Skayvel/tank-director/releases/tag/v2.3.3) · [独立源码发行包](dist/TankRun-Control-Center-v2.3.3-full.zip)
 - **平台**：Windows 专用服务器或本地服务器，SourceMod 1.12。
-- **测试版验证**：7 个编译目标通过严格编译，隔离专服 49 项通过。真人双客户端视效、多人压测和 Linux 实机仍待验证。
+- **构建与验证**：7 个编译目标全部通过 `spcomp 1.12.0.7260 -E` 严格编译（0 警告 / 0 错误），与已实机回归验收的 `v2.3.3-test (7a7d419c)` 二进制核心逻辑同源核验通过；大规模多人满载、128 tick 及 Linux 实机仍待验证。
 
 > **许可证：[GPL-3.0-or-later](LICENSE)。** 全文见 [`LICENSE`](LICENSE)；第三方组件的版权归属、编译期嵌入说明与 `gamedata` 签名的披露见 [`NOTICE`](NOTICE)；逐文件版权与来源审计见 [版权与许可证审计](docs/audit/copyright-audit.md)。
 
@@ -16,21 +15,19 @@
 
 **服主**
 
-测试 v2.3.0 时，请下载 [GitHub 预发行包](https://github.com/Skayvel/tank-director/releases/tag/v2.3.0-integrated-test)，将包内 `addons` 合并到游戏的 `left4dead2/addons`。依赖见下方第一步。重启后用 `sm plugins list` 确认 `Tank Run Control Center 2.3.0-test`，管理员可用 `!tank` 和 `!tank2` 打开菜单。
-
-以下步骤适用于 v2.2.11 正式版。
-
-1. 确认依赖：MetaMod:Source + SourceMod 1.12 + [Left4DHooks](https://github.com/SilvDev/Left4DHooks) + SDKHooks / SDKTools。
-2. 下载 [v2.2.11 独立发行包](dist/TankRun-Control-Center-v2.2.11-full.zip)。包内附有 LICENSE、NOTICE、对应源码及[重新构建说明](SOURCE.md)。
+1. 确认依赖：MetaMod:Source + SourceMod 1.12 + [Left4DHooks](https://github.com/SilvDev/Left4DHooks) + SDKHooks / SDKTools（建议同时安装 DHooks 以启用原生禁拳、投石仇恨目标观测与骗拳/油桶归因只读钩子）。
+2. 前往 [GitHub Release v2.3.3](https://github.com/Skayvel/tank-director/releases/tag/v2.3.3) 下载精简安装包 [TankRun-Control-Center-v2.3.3.zip](dist/TankRun-Control-Center-v2.3.3.zip)，或下载包含 LICENSE、NOTICE、完整对应源码及[重新构建说明](SOURCE.md)的 [v2.3.3 独立发行包](dist/TankRun-Control-Center-v2.3.3-full.zip)。
 3. 解压到工作目录，把其中的 `addons` 合并到游戏的 `left4dead2/addons`，安装后应有：
 
    ```
    addons/sourcemod/plugins/tankdirector_menu.smx
    addons/sourcemod/gamedata/tankrun_firstrock.txt
+   addons/sourcemod/gamedata/tankrun_wipe.txt
+   addons/sourcemod/gamedata/tankrun_rocktarget.txt
    ```
 
-4. 重启服务端，`sm plugins list` 应显示 `Tank Run Control Center 2.2.11`。
-5. 管理员聊天输入 `!tank` 打开中文菜单。
+4. 重启服务端，`sm plugins list` 应显示 `Tank Run Control Center 2.3.3`。
+5. 管理员聊天输入 `!tank` 打开一号综合控制菜单，输入 `!tank2` 打开二号规则控制菜单（支持在一/二号菜单间快捷跳转）。
 
 完整步骤与校验哈希：[安装指南](docs/getting-started/install.md) · 装完验收：[首次运行与验收](docs/getting-started/quickstart.md)
 
@@ -62,7 +59,7 @@
 | 目录 | 内容 | 读者 |
 |---|---|---|
 | [docs/getting-started/](docs/getting-started/) | 依赖、安装、首跑、升级回滚 | 服主 |
-| [docs/user-guide/](docs/user-guide/) | v2.2.11 功能、菜单、命令、参数、预设、验收剧本 | 服主 / 管理员 |
+| [docs/user-guide/](docs/user-guide/) | v2.3.3 功能、双菜单（`!tank` / `!tank2`）、命令、参数、预设、验收剧本 | 服主 / 管理员 |
 | [docs/reference/](docs/reference/) | 接口参考、**接口稳定性分级**、版本表、文件布局 | 二次开发 |
 | [docs/research/](docs/research/) | 研究结论分级：已验证 / 实验性 / 推测 | 研究者 |
 | [docs/project/](docs/project/) | 架构、构建、测试、证据政策、贡献指南、**公开发行范围** | 贡献者 |
@@ -118,7 +115,7 @@
 
 ## 32 位与 64 位
 
-- **当前只支持 32 位。** 基线分析地址与偏移绑定 `server.dll` SHA256 `a93ec916…`；`gamedata/tankrun_firstrock.txt` 中的 `CTankClaw::PrimaryAttack` 字节签名已于 2026-11-25 离线核验，在更新版 Steam `server.dll`（`6c543884…`）中亦唯一匹配（1/1）。见 [32 位基线](docs/compatibility/32-bit-baseline.md)。
+- **当前只支持 32 位。** 基线分析地址与偏移绑定 Windows x86 `server.dll` SHA256 `a93ec916…`；`gamedata/tankrun_firstrock.txt`、`gamedata/tankrun_wipe.txt` 与 `gamedata/tankrun_rocktarget.txt` 均在运行时执行平台、签名/偏移与指令字节安全校验，在 Linux 或构建失配时自动安全降级。见 [32 位基线](docs/compatibility/32-bit-baseline.md) 与 [gamedata 说明](docs/reference/api/gamedata.md)。
 - **64 位没有实现，也没有做过逆向。** 计划与兼容层设计见 [64 位计划](docs/compatibility/64-bit-plan.md) 与 [64 位兼容层设计](docs/compatibility/64-bit-compat-layer.md)。设计文档不构成实现承诺。
 
 ---
@@ -141,7 +138,7 @@
 
 ## 已知限制（不要当成「已完成」）
 
-1. **尚未达到全场景验证。** `v2.2.10` 在 Steam 本地单人 `c1m2_streets` 完成一轮 145 只 AI Tank 实测，`v2.2.11` 新增远距拍障过滤以及多人专用服、其余地图和更多策略组合仍需在实服验证。
+1. **尚未达到全场景验证。** `v2.3.3` 已完成隔离专服自动化矩阵与本地实机近距骗石、死门、描边回归验收，但多人专用服满载、全部官方/第三方地图与复杂策略组合仍需持续实服验证；此外专家难度下原版普通特感（`class 1..6`）存在引擎硬编码倒地分支边界。
 2. **100 tick 基线。** 128 tick 完全无数据。
 3. **遮挡刷点在真实地图上的分布未验证。**
 4. **首石受引擎原生约束。** Easy/Normal 开局 10 秒存在原生禁投门，且起手前摇遭硬直打断时会按方案 1b 解锁近战防木桩；若将 `tankrun_firstrock_timeout` 设为正数，超时仍会恢复近战。

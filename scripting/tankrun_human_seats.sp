@@ -1611,6 +1611,9 @@ void HS_FinishJoin(int human, bool success)
             g_HS_EverJoined[human] = true;
             g_HS_VoluntarySpec[human] = false;
             HS_OnClientActivity(human, false);
+            #if defined TR_EMBEDDED_HUMAN_SEATS
+            TR_DeathsDoor_OnHumanTakeOver(human, GetClientOfUserId(g_HS_BotUid));
+            #endif
             if (g_HS_ReplacementConfirmed)
             {
                 LogMessage("[HumanSeats] Survivor handoff confirmed: player userid=%d, bot userid=%d.", g_HS_HumanUid, g_HS_BotUid);
@@ -1733,6 +1736,9 @@ void HS_ReconcileJoin()
         HS_FinishJoin(human, HS_IsHuman(human) && GetClientTeam(human) == HS_TEAM_SURVIVOR);
         return;
     }
+    #if defined TR_EMBEDDED_HUMAN_SEATS
+    TR_DeathsDoor_OnHumanTakeOverPre(human, bot);
+    #endif
     if (HS_OwnerUserId(bot) != g_HS_HumanUid)
     {
         L4D_SetHumanSpec(bot, human);
@@ -1742,6 +1748,9 @@ void HS_ReconcileJoin()
     {
         L4D_TakeOverBot(human);
     }
+    #if defined TR_EMBEDDED_HUMAN_SEATS
+    TR_DeathsDoor_OnHumanTakeOver(human, bot);
+    #endif
     if (HS_IsHuman(human) && GetClientTeam(human) == HS_TEAM_SURVIVOR)
     {
         HS_FinishJoin(human, true);

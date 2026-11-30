@@ -15,7 +15,7 @@
 #include <sdkhooks>
 #include <left4dhooks>
 
-#define TR_VERSION      "2.3.0-test"
+#define TR_VERSION      "2.3.3"
 #define TR_TAG          "[TankRun]"
 #define TR_PARAM_MAX    112
 
@@ -28,8 +28,9 @@
 
 char TR_ClawTypeNames[][] = {"上勾拳", "右勾拳", "左勾拳"};
 char TR_RockTypeNames[][] = {"下勾抛（斜抛）", "单手过肩抛", "腰侧抛", "双手过顶抛（高抛）"};
-char TR_RockViewNames[][] = {"原版跟随", "锁定抬手前视角", "锁定抬手后视角"};
-char TR_ClawPhaseNames[][] = {"未投石", "投石期间"};
+char TR_RockTypeShortNames[][] = {"下勾抛", "单手过肩抛", "腰侧抛", "双手过顶抛"};
+char TR_RockViewNames[][] = {"原版跟随", "锁抬手前", "锁抬手后"};
+char TR_ClawPhaseNames[][] = {"未投石", "投石期"};
 char TR_ClawTypeParams[][] = {"tankrun_claw_types_idle", "tankrun_claw_types_rock"};
 char TR_ClawRangeParams[][] = {"tankrun_claw_range_idle", "tankrun_claw_range_rock"};
 char TR_RockViewParams[][] = {
@@ -463,6 +464,157 @@ bool TR_IsBoolParam(int idx)
         && g_fParamMin[idx] == 0.0 && g_fParamMax[idx] == 1.0;
 }
 
+bool TR_IsScopeSwitchParam(int idx)
+{
+    if (idx < 0 || idx >= g_iParamCount)
+    {
+        return false;
+    }
+    return StrEqual(g_sParamName[idx], "tankrun_skip_intro")
+        || StrEqual(g_sParamName[idx], "tankrun_fast_wipe")
+        || StrEqual(g_sParamName[idx], "tankrun_fast_slot_reclaim");
+}
+
+// 按 UTF-8 码点首字节宽度安全截断，绝不切碎半个多字节字符导致乱码
+void TR_TruncateUtf8(const char[] src, char[] dst, int dstSize, int maxBytes)
+{
+    if (dstSize <= 0)
+    {
+        return;
+    }
+    int limit = maxBytes;
+    if (limit >= dstSize)
+    {
+        limit = dstSize - 1;
+    }
+    if (limit <= 0)
+    {
+        dst[0] = '\0';
+        return;
+    }
+
+    int srcLen = strlen(src);
+    if (srcLen <= limit)
+    {
+        strcopy(dst, dstSize, src);
+        return;
+    }
+
+    int cap = limit - 2;
+    if (cap <= 0)
+    {
+        for (int k = 0; k < limit; k++)
+        {
+            dst[k] = '.';
+        }
+        dst[limit] = '\0';
+        return;
+    }
+
+    int pos = 0;
+    while (pos < srcLen)
+    {
+        int b = src[pos] & 0xFF;
+        int charLen = 1;
+        if ((b & 0x80) == 0)
+        {
+            charLen = 1;
+        }
+        else if ((b & 0xE0) == 0xC0)
+        {
+            charLen = 2;
+        }
+        else if ((b & 0xF0) == 0xE0)
+        {
+            charLen = 3;
+        }
+        else if ((b & 0xF8) == 0xF0)
+        {
+            charLen = 4;
+        }
+
+        if (pos + charLen > cap || pos + charLen > srcLen)
+        {
+            break;
+        }
+        for (int j = 0; j < charLen; j++)
+        {
+            dst[pos + j] = src[pos + j];
+        }
+        pos += charLen;
+    }
+    dst[pos] = '.';
+    dst[pos + 1] = '.';
+    dst[pos + 2] = '\0';
+}
+
+// 菜单展示专用紧凑数值格式化（消除单精度浮点 0.400000006 尾数噪音，保留 TR_FormatNumber 供配置文件与脚本精确序列化）
+void TR_FormatMenuNumber(float value, char[] buffer, int maxlen)
+{
+    float magnitude = FloatAbs(value);
+    if (!(magnitude <= TR_NUMERIC_MAX))
+    {
+        strcopy(buffer, maxlen, "invalid");
+        return;
+    }
+    if (magnitude == 0.0)
+    {
+        strcopy(buffer, maxlen, "0");
+        return;
+    }
+    if (magnitude < 0.001 || magnitude >= 1000000.0)
+    {
+        int exponent = 0;
+        while (magnitude < 1.0)
+        {
+            magnitude *= 10.0;
+            exponent--;
+        }
+        while (magnitude >= 10.0)
+        {
+            magnitude /= 10.0;
+            exponent++;
+        }
+        Format(buffer, maxlen, "%.2fe%d", value < 0.0 ? -magnitude : magnitude, exponent);
+        return;
+    }
+    Format(buffer, maxlen, "%.3f", value);
+    int end = strlen(buffer) - 1;
+    while (end > 0 && buffer[end] == '0')
+    {
+        buffer[end--] = '\0';
+    }
+    if (end > 0 && buffer[end] == '.')
+    {
+        buffer[end] = '\0';
+    }
+    if (StrEqual(buffer, "-0"))
+    {
+        strcopy(buffer, maxlen, "0");
+    }
+}
+
+void TR_FormatParamValueForMenu(int idx, float value, char[] buffer, int maxlen)
+{
+    if (TR_IsBoolParam(idx))
+    {
+        strcopy(buffer, maxlen, value != 0.0 ? "开" : "关");
+        return;
+    }
+    if (TR_IsScopeSwitchParam(idx))
+    {
+        int iv = RoundToNearest(value);
+        strcopy(buffer, maxlen, iv <= 0 ? "关" : (iv == 1 ? "开" : "开(全局)"));
+        return;
+    }
+    if (g_bParamInt[idx])
+    {
+        Format(buffer, maxlen, "%d", RoundToNearest(value));
+        return;
+    }
+    TR_FormatMenuNumber(value, buffer, maxlen);
+}
+
 int TR_FindParamByName(const char[] name)
 {
     for (int i = 0; i < g_iParamCount; i++)
@@ -559,18 +711,7 @@ void TR_FormatValue(int idx, char[] buffer, int maxlen)
         strcopy(buffer, maxlen, "不可用");
         return;
     }
-    if (TR_IsBoolParam(idx))
-    {
-        strcopy(buffer, maxlen, value != 0.0 ? "开" : "关");
-    }
-    else if (g_bParamInt[idx])
-    {
-        Format(buffer, maxlen, "%d", RoundToNearest(value));
-    }
-    else
-    {
-        TR_FormatNumber(value, buffer, maxlen);
-    }
+    TR_FormatParamValueForMenu(idx, value, buffer, maxlen);
 }
 
 void TR_ParamLabelValue(int idx, char[] buffer, int maxlen)
@@ -579,12 +720,12 @@ void TR_ParamLabelValue(int idx, char[] buffer, int maxlen)
     TR_FormatValue(idx, value, sizeof(value));
     if (g_iParamKind[idx] == TRK_VSCRIPT && !g_bVValid)
     {
-        Format(buffer, maxlen, "%s：%s（脚本未就绪）", g_sParamLabel[idx], value);
+        Format(buffer, maxlen, "%s：%s[脚本未连]", g_sParamLabel[idx], value);
         return;
     }
     if (g_ParamCVar[idx] == null && g_iParamKind[idx] != TRK_VSCRIPT)
     {
-        Format(buffer, maxlen, "%s：本构建未注册", g_sParamLabel[idx]);
+        Format(buffer, maxlen, "%s：未注册", g_sParamLabel[idx]);
         return;
     }
     Format(buffer, maxlen, "%s：%s", g_sParamLabel[idx], value);
@@ -1122,7 +1263,9 @@ void TR_FormatPresetSlot(int slot, char[] buffer, int maxlen)
     char name[64];
     if (TR_GetPresetName(slot, name, sizeof(name)))
     {
-        Format(buffer, maxlen, "预设 %d：%s", slot + 1, name);
+        char safeName[32];
+        TR_TruncateUtf8(name, safeName, sizeof(safeName), 20);
+        Format(buffer, maxlen, "预设 %d：%s", slot + 1, safeName);
     }
     else
     {
@@ -1511,12 +1654,12 @@ void TR_CreateConVars()
     g_cvFastWipe        = CreateConVar("tankrun_fast_wipe", "1", "缩短合作团灭结束演出与重开等待：0=关闭 1=仅 Tank Run 合作 2=所有合作", FCVAR_NOTIFY, true, 0.0, true, 2.0);
     g_cvWipeDelay       = CreateConVar("tankrun_wipe_delay", "1.5", "合作团灭后缩短到的结束演出与重开等待时长（秒，原版 7.0）", FCVAR_NOTIFY, true, 0.5, true, 7.0);
 
-    g_cvRockTargetGlow  = CreateConVar("tankrun_rock_target_glow", "0", "投石仇恨提示（仅 Tank Run 合作，正式默认 0；内测可设为 1）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvRockTargetGlow  = CreateConVar("tankrun_rock_target_glow", "0", "投石目标描边：真实 Tank 本体可透视实时动作描边，起手鲜红、转锁闪烁琥珀金（仅 Tank Run 合作，默认 0）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
     g_cvNoFriendlyFire  = CreateConVar("tankrun_no_friendly_fire", "1", "取消生还者友伤（仅 Tank Run 合作，保留自伤/感染者/真实环境伤害）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
     g_cvNoWaterSlowdown = CreateConVar("tankrun_no_water_slowdown", "1", "取消生还者水中减速（仅 Tank Run 合作，使用原版 WaterSlowsMovement 机制）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
-    g_cvDeathsDoor      = CreateConVar("tankrun_deaths_door", "0", "死门模式（仅改倒地即死，不切模式/不重启/不追杀已倒地玩家）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
-    g_cvBaitRockSlay    = CreateConVar("tankrun_bait_rock_slay", "0", "骗饼处死：近距离离手的原石结算后按原锁定真人判定", FCVAR_NOTIFY, true, 0.0, true, 1.0);
-    g_cvBaitPunchSlay   = CreateConVar("tankrun_bait_punch_slay", "0", "骗拳处死（原版 AI Tank 与补位 Tank，仅在无生还者含 Bot 死亡时生效）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvDeathsDoor      = CreateConVar("tankrun_deaths_door", "0", "死门模式（站立倒地即死，<40血黑白心跳门控，不切模式/不重启/不追杀已倒地玩家）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvBaitRockSlay    = CreateConVar("tankrun_bait_rock_slay", "0", "骗饼处死：近距离手的原石确认越界背离或碎裂且未命中生还者时处死", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvBaitPunchSlay   = CreateConVar("tankrun_bait_punch_slay", "0", "骗拳处死（原版 AI Tank 与补位 Tank，打中生还者免死，近距朝玩家挥空才处死）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
 
     g_cvBridge          = CreateConVar(TR_BRIDGE, "", "内部 VScript 读回通道；请勿手工修改", FCVAR_DONTRECORD);
 }
@@ -1528,16 +1671,16 @@ void TR_RegisterParams()
     p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_spawn", "自动生成 AI Tank",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "Tank Run 自动生成总开关；原版脚本仍提供地图阶段门");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_interval", "自动生成间隔（秒）",
+    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_interval", "自动生成间隔(秒)",
         0.5, 600.0, 0.5, false, true, TRV_NONE, "使用引擎 tick 间隔换算，不按固定 tick 计");
     TR_Quick(p, 2.0, 5.0, 20.0, 60.0);
-    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_limit", "在场 Tank 总量上限（只）",
+    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_limit", "在场 Tank 上限(只)",
         1.0, 31.0, 1.0, true, true, TRV_NONE, "默认只刷原生 Tank，实际数量随客户端槽位调整");
     TR_Quick(p, 2.0, 8.0, 20.0, 30.0);
-    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_rotate_oldest", "满员时轮换最早出生的 Tank",
+    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_rotate_oldest", "满员轮换最早 Tank",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "自动生成到期且满员时处死最早出生的 AI Tank，给新 Tank 腾位置");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_fast_slot_reclaim", "死亡 AI Tank 快速回收槽位",
+    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_fast_slot_reclaim", "死亡 Tank 快速回收槽位",
         0.0, 2.0, 1.0, true, true, TRV_NONE, "0=原版6秒 1=仅Tank Run次帧回收（单人/本地主机省槽减负） 2=全模式次帧回收");
     TR_Quick(p, 0.0, 1.0, 2.0);
     p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_double", "每次生成双 Tank",
@@ -1549,19 +1692,19 @@ void TR_RegisterParams()
     TR_Quick(p, 0.0, 1.0, 2.0, 3.0);
 
     // ---------------- M09 生命/伤害/速度 ----------------
-    p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_tank_health", "Tank 当前血量（0=不干预）",
+    p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_tank_health", "初始血量(0=不干预)",
         0.0, 20000.0, 100.0, true, true, TRV_NONE, "本插件在 Tank 生成后写入实体血量");
     TR_Quick(p, 0.0, 2000.0, 4000.0, 8000.0);
-    p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_tank_maxhealth", "Tank 最大生命（0=不干预）",
+    p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_tank_maxhealth", "最大生命(0=不干预)",
         0.0, 20000.0, 100.0, true, true, TRV_NONE, "写入实体 m_iMaxHealth；引擎/模式可能在生成时重算");
     TR_Quick(p, 0.0, 3000.0, 6000.0, 12000.0);
-    p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_mode_health_sync", "同步血量到 Tank Run 脚本",
+    p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_mode_health_sync", "同步血量至模式脚本",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "写入 SessionState.TankHealth，由模式脚本在生成时应用");
     TR_Quick(p, 0.0, 1.0);
     p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_tank_damage_scale", "Tank 受伤倍率",
         0.1, 10.0, 0.1, false, true, TRV_NONE, "SDKHooks OnTakeDamage 插件策略，只对 AI Tank 生效");
     TR_Quick(p, 0.5, 1.0, 2.0, 5.0);
-    p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_fire_damage_scale", "Tank 火焰伤害倍率",
+    p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_fire_damage_scale", "Tank 火焰受伤倍率",
         0.0, 10.0, 0.1, false, true, TRV_NONE, "仅对带燃烧属性的伤害生效");
     TR_Quick(p, 0.0, 0.5, 1.0, 2.0);
     p = TR_AddParam(SEC_HEALTH, TRK_PLUGIN, "tankrun_speed_scale", "移动速度倍率",
@@ -1575,7 +1718,7 @@ void TR_RegisterParams()
         Format(attackLabel, sizeof(attackLabel), "%s拳种", TR_ClawPhaseNames[i]);
         TR_AddParam(SEC_CLAW, TRK_PLUGIN, TR_ClawTypeParams[i], attackLabel,
             0.0, float(TR_CLAW_ALL), 1.0, true, false, TRV_NONE, "1=上勾拳 2=右勾拳 4=左勾拳，累加多选，0=禁拳");
-        Format(attackLabel, sizeof(attackLabel), "%s拳击距离上限（单位）", TR_ClawPhaseNames[i]);
+        Format(attackLabel, sizeof(attackLabel), "%s拳距上限", TR_ClawPhaseNames[i]);
         p = TR_AddParam(SEC_CLAW, TRK_PLUGIN, TR_ClawRangeParams[i], attackLabel,
             0.0, 500.0, 2.0, false, false, TRV_NONE, "按三维碰撞边界距离限制起拳、伤害和击退；0=原版");
         TR_Quick(p, 0.0, 30.0, 50.0, 80.0);
@@ -1586,94 +1729,94 @@ void TR_RegisterParams()
     p = TR_AddParam(SEC_CLAW, TRK_PLUGIN, "tankrun_claw_block_hit", "阻挡拳击命中判定",
         0.0, 1.0, 1.0, true, false, TRV_NONE, "L4D_TankClaw_OnPlayerHit_Pre 返回 Handled；仅阻挡击退，风险项");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_range", "挥击范围参数（单位）",
+    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_range", "挥击范围",
         16.0, 500.0, 2.0, false, true, TRV_NONE, "原生注册参数");
     TR_Quick(p, 40.0, 56.0, 80.0, 120.0);
-    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_attack_range", "攻击范围参数（单位）",
+    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_attack_range", "攻击范围参数",
         0.0, 500.0, 2.0, false, false, TRV_NONE, "已审 AI 普通起拳门使用固定 50，未见业务读取此项，可改但效果未验证");
     TR_Quick(p, 50.0, 80.0, 120.0, 200.0);
-    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_fist_radius", "拳击半径（单位）",
+    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_fist_radius", "拳击扫描半径",
         0.0, 200.0, 1.0, false, true, TRV_NONE, "静态实证：CTankClaw::Sweep 盒体扫描半边长（默认 15）");
     TR_Quick(p, 10.0, 15.0, 25.0, 40.0);
-    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_interval", "普通挥击间隔（秒）",
+    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_interval", "普通挥击间隔(秒)",
         0.1, 10.0, 0.1, false, true, TRV_NONE, "原生注册参数");
     TR_Quick(p, 0.5, 1.0, 1.5, 3.0);
-    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_fast_interval", "快速挥击间隔（秒）",
+    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_fast_interval", "快速挥击间隔(秒)",
         0.1, 10.0, 0.1, false, true, TRV_NONE, "原生注册参数");
     TR_Quick(p, 0.3, 0.6, 1.0, 2.0);
-    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_miss_interval", "挥空间隔（秒）",
+    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_miss_interval", "挥空间隔(秒)",
         0.1, 10.0, 0.1, false, true, TRV_NONE, "原生注册参数");
     TR_Quick(p, 0.5, 1.0, 2.0, 3.0);
-    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_windup_time", "前摇（秒）",
+    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_windup_time", "拳击前摇(秒)",
         0.0, 5.0, 0.05, false, true, TRV_NONE, "静态实证：StartSwing 起手到触发 DoSwing 命中扫描的延迟（默认 0.5）");
     TR_Quick(p, 0.2, 0.5, 0.8, 1.2);
-    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_duration", "动作持续时间（秒）",
+    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "tank_swing_duration", "判定持续时长(秒)",
         0.0, 5.0, 0.05, false, true, TRV_NONE, "静态实证：DoSwing 命中扫描有效窗口时长（默认 0.2）");
     TR_Quick(p, 0.2, 0.4, 0.6, 1.0);
-    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "z_tank_attack_interval", "攻击间隔（秒）",
+    p = TR_AddParam(SEC_CLAW, TRK_ENGINE, "z_tank_attack_interval", "击飞后挥击冷却(秒)",
         0.1, 10.0, 0.1, false, true, TRV_NONE, "静态实证：CTankClaw::OnHitPlayer 击飞站立幸存者后重置的挥击冷却（默认 1.5）");
     TR_Quick(p, 0.5, 1.5, 2.5, 4.0);
 
     // ---------------- M05/M06 投石 ----------------
     TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_types", "投石动作类型",
         0.0, float(TR_ROCK_ALL), 1.0, true, false, TRV_NONE, "1=下勾抛 2=单手过肩抛 4=腰侧抛 8=双手过顶抛，累加多选，0=禁投");
-    TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_no_turn", "不改变视角",
+    TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_no_turn", "锁抬手前视角",
         0.0, 1.0, 1.0, true, false, TRV_NONE, "覆盖各投石类型的视角设置，统一锁定抬手前视角");
-    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_keep_loft", "锁视角时保留抛射抬角",
+    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_keep_loft", "锁视角保留抛射抬角",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "开启后仅锁定水平朝向 Yaw，保留引擎计算的俯仰抬角 Pitch，防石头砸脚");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_after_delay", "抬手后视角采样延迟（秒）",
+    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_after_delay", "抬手后采样延迟(秒)",
         0.0, 1.5, 0.05, false, true, TRV_NONE, "抬手后锁角模式等待 AI 完成转向的延迟，避免在第 1 帧锁死半途残角");
     TR_Quick(p, 0.0, 0.2, 0.35, 0.6);
-    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_cancel_clear_stamina", "投石硬直取消时清零体力惩罚",
+    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_cancel_clear_stamina", "硬直断投清零体力",
         0.0, 1.0, 1.0, true, false, TRV_NONE, "实验项：投石前摇被硬直中断时尝试清零 m_flStamina，避免持续减速");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_recovery", "投石后视角保持（秒）",
+    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_recovery", "投石后视角保持(秒)",
         0.0, 3.0, 0.05, false, false, TRV_NONE, "真实离手、动画中断或超时后延续视角锁定及投石阶段拳击设置");
     TR_Quick(p, 0.0, 0.5, 0.75, 1.0);
     for (int i = 0; i < sizeof(TR_RockViewParams); i++)
     {
-        Format(attackLabel, sizeof(attackLabel), "%s视角", TR_RockTypeNames[i]);
+        Format(attackLabel, sizeof(attackLabel), "%s视角", TR_RockTypeShortNames[i]);
         TR_AddParam(SEC_ROCK, TRK_PLUGIN, TR_RockViewParams[i], attackLabel,
-            0.0, 2.0, 1.0, true, false, TRV_NONE, "0=原版跟随 1=锁定抬手前 2=锁定抬手后");
+            0.0, 2.0, 1.0, true, false, TRV_NONE, "0=原版跟随 1=锁抬手前 2=锁抬手后");
     }
     p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_enabled", "允许原生投石",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "关闭后拦截 CThrow 激活，Tank 无法投石（真实拦截）");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_min_delay", "插件侧投石最小间隔（秒）",
+    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_min_delay", "插件投石最小间隔(秒)",
         0.0, 60.0, 0.5, false, true, TRV_NONE, "按 Tank 记录真实释放时间，窗口内拦截新的投石激活");
     TR_Quick(p, 0.0, 2.0, 5.0, 10.0);
-    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_force_scale", "投石力度倍率",
+    p = TR_AddParam(SEC_ROCK, TRK_PLUGIN, "tankrun_rock_force_scale", "投石速度倍率",
         0.2, 3.0, 0.05, false, true, TRV_NONE, "在 CTankRock::OnRelease 修改真实释放速度");
     TR_Quick(p, 0.5, 1.0, 1.5, 2.0);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "z_tank_throw_interval", "投石执行冷却（秒）",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "z_tank_throw_interval", "原生投石冷却(秒)",
         0.0, 999999.0, 1.0, false, true, TRV_NONE, "原生执行冷却；Tank Run 等模式可能覆盖为极大值，请看实际值");
     TR_Quick(p, 5.0, 15.0, 30.0, 60.0);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_min_interval", "AI 投石请求间隔（秒）",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_min_interval", "AI 投石请求间隔(秒)",
         0.0, 120.0, 0.5, false, true, TRV_NONE, "与 z_tank_throw_interval 不是同一个控制点");
     TR_Quick(p, 0.0, 2.0, 8.0, 20.0);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "z_tank_throw_fail_interval", "投石失败间隔（秒）",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "z_tank_throw_fail_interval", "投石失败间隔(秒)",
         0.0, 120.0, 0.5, false, true, TRV_NONE, "原生注册参数");
     TR_Quick(p, 0.0, 1.0, 5.0, 10.0);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_allow_range", "投石允许距离（单位）",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_allow_range", "投石允许距离",
         0.0, 5000.0, 10.0, false, true, TRV_NONE, "原生资格距离门");
     TR_Quick(p, 250.0, 500.0, 1000.0, 1500.0);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "z_tank_throw_force", "投石力（引擎参数）",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "z_tank_throw_force", "原生投石力度",
         0.0, 3000.0, 10.0, false, true, TRV_NONE, "原生注册参数；与释放速度倍率共同影响轨迹");
     TR_Quick(p, 400.0, 800.0, 1200.0, 1600.0);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_lead_time_factor", "预测提前量系数",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_lead_time_factor", "瞄准提前量系数",
         0.0, 5.0, 0.05, false, true, TRV_NONE, "原生瞄准预测参数");
     TR_Quick(p, 0.0, 0.5, 1.0, 2.0);
     p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_loft_rate", "抛射抬升率",
         0.0, 1.0, 0.01, false, true, TRV_NONE, "参与准抬角计算，不是完整飞行物理");
     TR_Quick(p, 0.005, 0.01, 0.05, 0.1);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_max_loft_angle", "最大抬升角（度）",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_max_loft_angle", "最大抬升角(度)",
         0.0, 89.0, 1.0, false, true, TRV_NONE, "原生瞄准参数");
     TR_Quick(p, 15.0, 30.0, 45.0, 60.0);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_aim_error", "瞄准误差",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_aim_error", "Easy 瞄准误差",
         0.0, 500.0, 5.0, false, true, TRV_NONE, "静态实证：仅 Easy 难度由 ThrowRockAimHelper 施加垂直视线随机偏移半径（默认 100）");
     TR_Quick(p, 0.0, 50.0, 100.0, 200.0);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_rock_overhead_percent", "过肩投掷百分比",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_rock_overhead_percent", "过肩投掷比例(%)",
         0.0, 100.0, 5.0, false, false, TRV_NONE, "研究记录存在但本构建注册未确认；缺失时显示不可用");
     TR_Quick(p, 0.0, 50.0, 100.0);
 
@@ -1682,56 +1825,56 @@ void TR_RegisterParams()
         0.0, float(_:TRT_COUNT) - 1.0, 1.0, true, false, TRV_NONE,
         "插件策略，通过 L4D2_OnChooseVictim 覆盖；原生机枪手/胆汁抢占可能先于此门");
     TR_Quick(p, 0.0, 1.0, 3.0, 4.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_target_fixed", "固定目标玩家序号",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_target_fixed", "固定目标槽位号",
         0.0, float(MaxClients), 1.0, true, false, TRV_NONE, "1..MaxClients；仅策略=固定玩家时使用");
     TR_Quick(p, 0.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_target_skip_incap", "目标策略跳过倒地与被控",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_target_skip_incap", "跳过倒地与被控目标",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "优先选可站立幸存者，防止与原生首石资格冲突；全员倒地时自动回退");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_target_hysteresis", "目标切换距离滞回（单位）",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_target_hysteresis", "换目标距离滞回",
         0.0, 2000.0, 25.0, false, true, TRV_NONE, "最近/最远策略需优于当前目标该距离才切换（对齐原生 200u 滞回）");
     TR_Quick(p, 0.0, 100.0, 200.0, 400.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_target_scan", "感知扫描间隔（秒）",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_target_scan", "感知扫描间隔(秒)",
         0.1, 5.0, 0.1, false, true, TRV_NONE, "插件观察/首次接敌检测周期，默认 0.4 秒");
     TR_Quick(p, 0.2, 0.4, 1.0, 2.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_enabled", "严格首石优先原版投石",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_enabled", "首石前严锁拳击",
         0.0, 1.0, 1.0, true, true, TRV_NONE,
         "出生即严锁拳击直至真实离手或起手遭硬直打断（方案1b）；近距无法出拳时极速扔饼");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_allow_props", "首石前允许拍车/障碍物",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_allow_props", "首石前允许破障拍车",
         0.0, 1.0, 1.0, true, true, TRV_NONE,
         "0=全部严锁（默认）；1=远离幸存者(>130u)时允许破障拍车，近身与对人命中仍严锁");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_quick_throw", "近距禁拳时极速扔饼",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_quick_throw", "近距禁拳极速扔饼",
         0.0, 1.0, 1.0, true, true, TRV_NONE,
         "首石未完成且脚已踩实地面、处于近距离或试图出拳被锁时，立即触发原版右键投石");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_quick_range", "极速扔饼触发距离（单位）",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_quick_range", "极速扔饼距离",
         0.0, 1000.0, 20.0, false, true, TRV_NONE,
         "覆盖原生 tank_throw_allow_range=250 盲区；0=仅在贴脸试图出拳被锁时触发");
     TR_Quick(p, 0.0, 260.0, 280.0, 400.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_timeout", "首石窗口超时（秒，0=禁用）",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_timeout", "首石超时(秒,0=禁)",
         0.0, 30.0, 1.0, false, true, TRV_NONE,
         "0=禁用时间超时触发（方案1b默认）；正数=等待该秒数后强制恢复近战");
     TR_Quick(p, 0.0, 3.0, 6.0, 10.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_attempts", "首石激活尝试上限（超时>0）",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_attempts", "首石尝试上限",
         1.0, 5.0, 1.0, true, true, TRV_NONE, "仅在首石超时>0 时启用：尝试用尽且无待离手石头时解禁");
     TR_Quick(p, 1.0, 2.0, 3.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_ai_only", "只控制 AI Tank",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_ai_only", "仅控制 AI Tank",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "开启时列表与策略只面向 AI Tank；关闭后玩家控制的 Tank 只观察不修改");
     TR_Quick(p, 0.0, 1.0);
 
     // ---------------- M03 生成位置 ----------------
-    p = TR_AddParam(SEC_POS, TRK_PLUGIN, "tankrun_spawn_visibility", "Tank Run 刷点难度",
+    p = TR_AddParam(SEC_POS, TRK_PLUGIN, "tankrun_spawn_visibility", "Tank Run 刷点规则",
         0.0, 2.0, 1.0, true, true, TRV_NONE, "0 跟随游戏难度，1 只刷在遮挡后，2 沿用前线选位");
     TR_Quick(p, 0.0, 1.0, 2.0);
-    p = TR_AddParam(SEC_POS, TRK_PLUGIN, "tankrun_spawn_min_dist", "最小生成距离（单位）",
+    p = TR_AddParam(SEC_POS, TRK_PLUGIN, "tankrun_spawn_min_dist", "最小生成距离",
         0.0, 5000.0, 50.0, false, true, TRV_NONE, "Tank Run 刷点至少离所有存活生还者这么远");
     TR_Quick(p, 200.0, 300.0, 600.0, 1000.0);
-    p = TR_AddParam(SEC_POS, TRK_PLUGIN, "tankrun_spawn_max_dist", "最大生成距离（单位）",
+    p = TR_AddParam(SEC_POS, TRK_PLUGIN, "tankrun_spawn_max_dist", "最大生成距离",
         100.0, 10000.0, 50.0, false, true, TRV_NONE, "Tank Run 距离领先玩家的最远距离，范围内分近中远三段随机选位");
     TR_Quick(p, 1000.0, 2000.0, 3000.0, 5000.0);
-    p = TR_AddParam(SEC_POS, TRK_PLUGIN, "tankrun_spawn_attempts", "位置尝试次数",
+    p = TR_AddParam(SEC_POS, TRK_PLUGIN, "tankrun_spawn_attempts", "选位尝试次数",
         1.0, 20.0, 1.0, true, true, TRV_NONE, "距离带/附近选位的重试次数");
     TR_Quick(p, 3.0, 6.0, 10.0, 15.0);
     p = TR_AddParam(SEC_POS, TRK_PLUGIN, "tankrun_spawn_fallback", "失败回退原生选位",
@@ -1739,47 +1882,47 @@ void TR_RegisterParams()
     TR_Quick(p, 0.0, 1.0);
 
     // ---------------- M01/M11 规则 ----------------
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_human_seats", "Tank Run 真人幸存者席位（清闲置 Bot/按需补位）",
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_human_seats", "真人席位(清闲置Bot)",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "仅 Tank Run 合作生效：清理无主幸存者 Bot（含最后一人 AFK 清位归零），保留在线 AFK 替身至倒计时结束，入队按需补 Bot");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_afk_timeout", "挂机触发私有 10 秒倒计时时长（秒，0=关）",
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_afk_timeout", "挂机倒计时阈值(秒,0=关)",
         0.0, 3600.0, 10.0, true, true, TRV_NONE, "挂机满该秒数后向本人显示 10 秒倒计时，归零转旁观并解绑踢出对应 Bot；托管 director_afk_timeout 防抢跑");
     TR_Quick(p, 0.0, 60.0, 120.0, 180.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_skip_intro", "跳过战役关卡开场过场动画",
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_skip_intro", "跳过开场过场动画",
         0.0, 2.0, 1.0, true, true, TRV_NONE, "0=关闭 1=仅 Tank Run 合作（默认） 2=所有合作；保留开门/传送/实体 I/O，不碰终局与转场");
     TR_Quick(p, 0.0, 1.0, 2.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_fast_wipe", "合作团灭快进（缩短失败黑屏与重开等待）",
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_fast_wipe", "团灭快进重开",
         0.0, 2.0, 1.0, true, true, TRV_NONE, "0=关闭 1=仅 Tank Run 合作（默认） 2=所有合作；仅在权威 mission_lost 后缩短 7.0s 等待");
     TR_Quick(p, 0.0, 1.0, 2.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_wipe_delay", "合作团灭重开等待时长（秒）",
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_wipe_delay", "团灭重开等待(秒)",
         0.5, 7.0, 0.25, false, true, TRV_NONE, "合作全灭后同步缩短 m_RestartTimer 与客户端黑屏淡出（原版 7.0s，默认 1.5s）");
     TR_Quick(p, 1.0, 1.5, 2.5, 7.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_no_friendly_fire", "取消生还者友伤（Tank Run 合作）",
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_no_friendly_fire", "取消生还者友伤",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "拦截同队生还者直接与可追溯延迟燃烧/爆炸伤害，保留自伤、感染者与真实环境伤害");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_no_water_slowdown", "取消水中减速（Tank Run 合作）",
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_no_water_slowdown", "取消水中减速",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "使用原版 WaterSlowsMovement=0 消除生还者水中减速，退出或停用时自动恢复原值");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_rock_target_glow", "投石仇恨提示（Tank Run 合作）",
-        0.0, 1.0, 1.0, true, true, TRV_NONE, "正式默认 0；跟模代理非透视配对色提示（原版真实目标待 ULTRA 实证，容量路径已接入）");
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_rock_target_glow", "投石目标描边",
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "仅Tank Run合作：真实Tank本体可透视实时动作描边（起手常亮鲜红 / 转锁闪烁琥珀金；也可在 !tank2 切换）");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_deaths_door", "死门模式（倒地即死）",
-        0.0, 1.0, 1.0, true, true, TRV_NONE, "也可由 !tank2 -> 模式选择 切换；仅改倒地次数为 0 并双端校验，失败自动回滚");
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_deaths_door", "死门模式(倒地即死)",
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "也可由 !tank2 -> 模式选择 切换；站立倒地即死，有效血量<40才出黑白与心跳，关闭无损还原");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_bait_rock_slay", "骗饼处死（原版/补位 Tank）",
-        0.0, 1.0, 1.0, true, true, TRV_NONE, "离手时原锁定真人距碰撞盒边缘不超过64单位，原石正常终结并确认未命中该目标时处死");
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_bait_rock_slay", "骗饼处死",
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "离手时原锁定真人边缘距<=64u，确认完全越界背离或碎裂且未中生还者时处死");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_bait_punch_slay", "骗拳处死（原版/补位 Tank）",
-        0.0, 1.0, 1.0, true, true, TRV_NONE, "也可由 !tank2 -> 处死选择 切换；0~2身位边缘距+朝真人拳击结算且无生还者死亡时处死");
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_bait_punch_slay", "骗拳处死",
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "也可由 !tank2 -> 处死选择 切换；0~2身位边缘距+朝真人出拳，打中生还者免死，整拳挥空才处死");
     TR_Quick(p, 0.0, 1.0);
 
-    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "z_spawn_range", "Z 生成范围（单位）",
+    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "z_spawn_range", "原生 Z 生成范围",
         200.0, 10000.0, 100.0, false, true, TRV_NONE, "原生注册参数；不是 VScript 自动生成的最大距离");
     TR_Quick(p, 500.0, 1500.0, 3000.0, 6000.0);
-    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "z_spawn_safety_range", "生成安全距离（单位）",
+    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "z_spawn_safety_range", "生成安全距离",
         0.0, 5000.0, 50.0, false, true, TRV_NONE, "只影响局部门，不是统一最小距离");
     TR_Quick(p, 300.0, 550.0, 800.0, 1200.0);
-    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "z_finale_spawn_tank_safety_range", "终局生成安全距离（单位）",
+    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "z_finale_spawn_tank_safety_range", "终局生成安全距离",
         0.0, 5000.0, 50.0, false, true, TRV_NONE, "本构建可能未注册，缺失时显示不可用");
     TR_Quick(p, 400.0, 600.0, 900.0, 1200.0);
     p = TR_AddParam(SEC_RULES, TRK_ENGINE, "nb_allow_avoiding", "允许导航避让",
@@ -1791,29 +1934,29 @@ void TR_RegisterParams()
     p = TR_AddParam(SEC_RULES, TRK_ENGINE, "tank_stuck_failsafe", "卡死自杀安全阀",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "静态实证：TankAttack 在不可见且卡死超时后自杀退场的总开关");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "tank_stuck_time_choose_new_target", "卡死换目标延迟（秒）",
+    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "tank_stuck_time_choose_new_target", "卡死换目标延迟(秒)",
         0.0, 30.0, 0.5, false, true, TRV_NONE, "静态实证：Tank 卡死超过此时长时触发重选目标（默认 2.0）");
     TR_Quick(p, 1.0, 2.0, 5.0, 10.0);
-    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "tank_stuck_time_suicide", "卡死自杀阈值（秒）",
+    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "tank_stuck_time_suicide", "卡死自杀阈值(秒)",
         0.0, 60.0, 1.0, false, true, TRV_NONE, "静态实证：卡死满此时长且不可见时触发原生自杀（默认 10.0）");
     TR_Quick(p, 5.0, 10.0, 20.0, 40.0);
-    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "tank_visibility_tolerance_suicide", "不可见自杀容忍（秒）",
+    p = TR_AddParam(SEC_RULES, TRK_ENGINE, "tank_visibility_tolerance_suicide", "不可见自杀容忍(秒)",
         0.0, 120.0, 5.0, false, true, TRV_NONE, "静态实证：卡死自杀需同时满足不可见时长门限（默认 60.0）");
     TR_Quick(p, 15.0, 30.0, 60.0, 90.0);
 
-    p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_spawn_interval", "脚本生成间隔（秒）",
+    p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_spawn_interval", "脚本生成间隔(秒)",
         0.5, 600.0, 0.5, false, true, TRV_INTERVAL,
         "统一自动生成间隔的兼容入口");
     TR_Quick(p, 2.0, 5.0, 20.0, 60.0);
-    p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_tank_limit", "脚本数量门（只）",
+    p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_tank_limit", "脚本数量门(只)",
         0.0, 31.0, 1.0, true, true, TRV_LIMIT,
         "0=暂停阶段生成；正值同步到在场总量上限");
     TR_Quick(p, 0.0, 2.0, 8.0, 30.0);
-    p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_double_tanks", "脚本双 Tank 状态",
+    p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_double_tanks", "脚本双 Tank 开关",
         0.0, 1.0, 1.0, true, true, TRV_DOUBLE,
         "统一双 Tank 开关的兼容入口");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_tank_health", "脚本 Tank 血量值",
+    p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_tank_health", "脚本 Tank 血量",
         500.0, 20000.0, 100.0, true, true, TRV_TANKHEALTH,
         "Tank Run 脚本 SessionState.TankHealth；模式在 tank_spawn 时应用");
     TR_Quick(p, 2000.0, 3000.0, 4000.0, 5000.0);

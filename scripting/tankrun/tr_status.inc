@@ -113,21 +113,27 @@ void TR_PrintStatus(int client)
         TR_NoFriendlyFireActive() ? "生效" : "未生效", g_iStatFFBlockedDirect, g_iStatFFBlockedDelayed,
         g_bFFFuelBarrelDetourReady ? "已启用" : "降级",
         TR_NoWaterSlowdownActive() ? "生效" : "未生效", g_sWaterStatus);
-    TR_Reply(client, "死门模式：%s（%s）| 骗拳处死：%s（原版 %d / 补位 %d / 死亡阻断 %d / 障碍排除 %d / 原版因果=%s）",
-        g_bDeathsDoorActive ? "开" : "关", g_sDeathsDoorLastResult,
+    TR_Reply(client, "死门模式：%s（%s）",
+        g_bDeathsDoorActive ? "开" : "关", g_sDeathsDoorLastResult);
+    TR_Reply(client, "骗拳处死：%s（原版 %d / 补位 %d / 死亡阻断 %d / 障碍排除 %d / 原版因果=%s）",
         TR_BaitPunchEnabled() ? "开" : "关", g_iStatBaitPunchSlaysNative, g_iStatBaitPunchSlaysReplica,
-        g_iStatBaitPunchBlockedDeath, g_iStatBaitPunchExcludedObstacle, g_sBaitNativeStatus);
+        g_iStatBaitPunchBlockedDeath, g_iStatBaitPunchExcludedObstacle,
+        TR_Bait_IsNativeCauseReady() ? "就绪" : "降级");
     int brCandN, brCandR, brSlayN, brSlayR, brHit, brCancel;
+    int brEnv, brOver, brDet, brDefer, brPunchBlk;
     TR_BaitRockGetStats(brCandN, brCandR, brSlayN, brSlayR, brHit, brCancel);
-    TR_Reply(client, "骗饼处死：%s（开关=%d 原版目标=%s | 待结算 %d | 候选 原版%d/补位%d | 处死 原版%d/补位%d | 命中免死 %d | 取消 %d）",
+    TR_BaitRockGetFastStats(brEnv, brOver, brDet, brDefer, brPunchBlk);
+    TR_Reply(client, "骗饼处死：%s（开关=%d 原版=%s | 待决 %d | 候选 %d/%d | 处死 %d/%d | 命中免死 %d | 取消 %d）",
         TR_BaitRockEnabled() ? "生效" : "未生效",
         (g_cvBaitRockSlay != null && g_cvBaitRockSlay.BoolValue) ? 1 : 0,
-        g_sGlowNativeStatus, TR_BaitRockPendingCount(),
+        TR_Glow_IsNativeTargetPathEnabled() ? "就绪" : "降级", TR_BaitRockPendingCount(),
         brCandN, brCandR, brSlayN, brSlayR, brHit, brCancel);
+    TR_Reply(client, "骗饼细分：越界远离 %d / 碎裂兜底 %d（早到缓冲 %d）| 禁拳拦截 %d | 延迟快踢 %d/%d",
+        brOver, brDet, TR_BaitRockEarlyHitCount(), brPunchBlk, TR_BaitRockDeferredKickCount(), brDefer);
     TR_Reply(client, "仇恨提示：%s（在用代理 %d / 峰值 %d / 组 %d/8 / 溢出 %d / 原版目标=%s / 读数 %d / 锁定命中 %d）| 轮换跳过保护 %d / 延迟 %d",
         TR_RockGlowEnabled() ? "开" : "关", g_iGlowLiveProxies, g_iGlowPeakProxies,
         TR_Glow_CountActiveGroups(), g_iGlowOverflowCount,
-        g_sGlowNativeStatus, g_iStatGlowNativeReads, g_iStatGlowNativeLockHits,
+        TR_Glow_IsNativeTargetPathEnabled() ? "就绪" : "降级", g_iStatGlowNativeReads, g_iStatGlowNativeLockHits,
         g_iStatRotateSkippedProtected, g_iStatRotateDeferred);
     TR_Reply(client, "累计：生成 %d（失败 %d）| 投石释放 %d | 投石拦截 %d+%d | 拳击 %d/%d | 首石成功 %d 超时 %d",
         g_iStatSpawns, g_iStatSpawnFail, g_iStatReleases, g_iStatThrowGateBlocked,
@@ -235,11 +241,15 @@ void TR_WriteDiagnosticDump(char[] path, int maxlen)
         TR_BaitPunchEnabled() ? 1 : 0, TR_Bait_IsNativeCauseReady() ? 1 : 0, g_iStatBaitPunchSlaysNative, g_iStatBaitPunchSlaysReplica,
         g_iStatBaitPunchBlockedDeath, g_iStatBaitPunchExcludedObstacle);
     int brCandN, brCandR, brSlayN, brSlayR, brHit, brCancel;
+    int brEnv, brOver, brDet, brDefer, brPunchBlk;
     TR_BaitRockGetStats(brCandN, brCandR, brSlayN, brSlayR, brHit, brCancel);
+    TR_BaitRockGetFastStats(brEnv, brOver, brDet, brDefer, brPunchBlk);
     file.WriteLine("bait_rock_enabled=%d bait_rock_cvar=%d bait_rock_native_ready=%d bait_rock_pending=%d bait_rock_cand_native=%d bait_rock_cand_replica=%d bait_rock_slays_native=%d bait_rock_slays_replica=%d bait_rock_blocked_hit=%d bait_rock_cancelled=%d bait_rock_native_status=%s",
         TR_BaitRockEnabled() ? 1 : 0, (g_cvBaitRockSlay != null && g_cvBaitRockSlay.BoolValue) ? 1 : 0,
         TR_Glow_IsNativeTargetPathEnabled() ? 1 : 0, TR_BaitRockPendingCount(),
         brCandN, brCandR, brSlayN, brSlayR, brHit, brCancel, g_sGlowNativeStatus);
+    file.WriteLine("bait_rock_slay_envelope=%d bait_rock_slay_overshoot=%d bait_rock_slay_detonate=%d bait_rock_early_hits=%d bait_rock_punch_blocked=%d bait_rock_defer_kick_active=%d bait_rock_defer_kick_total=%d",
+        brEnv, brOver, brDet, TR_BaitRockEarlyHitCount(), brPunchBlk, TR_BaitRockDeferredKickCount(), brDefer);
     file.WriteLine("rock_glow_enabled=%d glow_live_proxies=%d glow_peak_proxies=%d glow_active_groups=%d glow_overflow=%d glow_native_path=%d",
         TR_RockGlowEnabled() ? 1 : 0, g_iGlowLiveProxies, g_iGlowPeakProxies,
         TR_Glow_CountActiveGroups(), g_iGlowOverflowCount, TR_Glow_IsNativeTargetPathEnabled() ? 1 : 0);

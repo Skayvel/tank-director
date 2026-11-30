@@ -1,10 +1,28 @@
 # 版权与许可证审计
 
-对 `tank-director-release`（公开发行候选版）的逐文件版权核查、第三方依赖授权矩阵与高风险项处置。
+对 `tank-director` 公开发行版的逐文件版权核查、第三方依赖授权矩阵与高风险项处置。
 
-审计日期：2026-11-20。拟定许可证：**GPL-3.0-or-later**。
+首次公开审计日期：2026-11-20（`v2.2.8`）；最新正式版增量审计日期：**2026-11-30（`v2.3.3`）**。许可证：**GPL-3.0-or-later**。
 
-## 1. 结论摘要
+## v2.3.3 增量版权与签名审计（2026-11-30）
+
+相对首次公开基线（`v2.2.8`）及上一正式版（`v2.2.11`），`v2.3.3` 公开发行版（共 **92** 个受跟踪文件，含 `dist/` 三件套）的新增与变更文件逐项复核结论如下：
+
+| 类别 | 新增 / 变更文件 | 版权人与许可 | 来源、上游关系与风险评估 | 风险 |
+|---|---|---|---|---|
+| 原创源码（新增 `.inc`） | `scripting/tankrun/tr_attacks.inc`<br>`scripting/tankrun/tr_bait_punch.inc`<br>`scripting/tankrun/tr_bait_rock.inc`<br>`scripting/tankrun/tr_flow.inc`<br>`scripting/tankrun/tr_rock_glow.inc`<br>`scripting/tankrun/tr_v23_rules.inc` | Tank Director contributors<br>GPL-3.0-or-later | 全部标注 SPDX 头，本项目独立编写，无第三方源码拷贝。其中 `tr_flow.inc` 的开场过场实体 I/O 机制（`point_viewcontrol_*` `StartMovement` + `info_director` `ReleaseSurvivorPositions`/`FinishIntro`）参考了 SilverShot `l4d_skip_intro.sp` v1.14（GPL-3.0-or-later）的公开机制思路并以 Tank Run 作用域门控与 `L4D_OnFinishIntro` 收敛洁净重写，已在 [`NOTICE`](../../NOTICE) §1 显式署名与给出上游链接 | 低 |
+| 原创源码（内嵌复用） | `scripting/tankdirector_menu.sp`<br>`scripting/tankrun_human_seats.sp`（v1.3.0）及既有 `tr_*.inc` / `tc_combat.inc` | Tank Director contributors<br>GPL-3.0-or-later | 本项目自有模块通过 `#define TR_EMBEDDED_HUMAN_SEATS` 在控制中心编译期直接内嵌（同 `tankrun_capacity.sp` 内嵌模式），SPDX 头完整 | 低 |
+| 原生偏移文件（新增） | `gamedata/tankrun_wipe.txt` | Tank Director contributors<br>GPL-3.0-or-later | 仅含 1 个整型成员偏移（`CDirector::m_RestartTimer = 616` / `0x268`），绑定 Windows x86 `server.dll`（`a93ec916…`），不含任何游戏代码或符号；已在 [`NOTICE`](../../NOTICE) §3 与 [gamedata 参考](../reference/api/gamedata.md) 披露，运行期具双区间安全校验 | 低—中 |
+| 原生只读签名与偏移（新增） | `gamedata/tankrun_rocktarget.txt` | Tank Director contributors<br>GPL-3.0-or-later | 含 **7 个短 x86 指令字节模式**（`TankAttack::ThrowRockHelper`、`TankAttack::OnContact`、`TankBehavior::Update`、`TankBehavior::OnContact`、`NextBotPlayer::PressMeleeButton`、`CFuelBarrelProp::Explode`、`CFuelBarrelPiece::SpawnFire`）与 **9 个整型结构体/指令偏移**，全部仅用于 DHooks 只读观测 detour 与句柄/指针读取，不含游戏代码、反编译文本或资产；已在 [`NOTICE`](../../NOTICE) §3 逐项披露，运行期具平台、偏移与入口字节自校验 | 中 |
+| 外部依赖 gamedata 调用边界 | `left4dhooks.l4d2`（**不随本仓分发**） | Left4DHooks 上游（GPL-3.0） | `tr_v23_rules.inc`（死门模式）运行时通过 `LoadGameConfigFile("left4dhooks.l4d2")` 可选读取目标服务器已安装的 Left4DHooks 自带 `L4DD::CDirector::GetScriptValueInt` 配置；本仓库与 `dist/*.zip` **均不拷贝或分发**该第三方文件，缺失时自动安全降级 | 低 |
+| 正式发行包三件套 | `dist/TankRun-Control-Center-v2.3.3.zip`<br>`dist/TankRun-Control-Center-v2.3.3-full.zip`<br>`dist/SHA256SUMS.txt` | Tank Director contributors<br>GPL-3.0-or-later（组合产物按 GPL-3.0 传递） | 精简包精确 4 条目（1 SMX + 3 gamedata）；`-full.zip` 完整随附 `LICENSE`、`NOTICE`、`SOURCE.md`、全套 `scripting/` 对应源码、`configs/`、`tools/` 与内部 `SHA256SUMS.txt`，满足 GPLv3 第 6 条对应源码同步交付要求 | 低—中 |
+
+- **现行逆向签名/偏移文件汇总**：当前仓库共包含 **3 份** Windows x86 `gamedata` 文件（`gamedata/tankrun_firstrock.txt`、`gamedata/tankrun_wipe.txt`、`gamedata/tankrun_rocktarget.txt`），全部已在 `NOTICE` §3 完整披露；最新逐文件字节数与 SHA-256 清单见 [公开文件清单](public-file-manifest.md)。
+- 以下第 1–9 节完整保留 `2026-11-20`（`v2.2.8`）首次公开发布时的原始逐文件审计基线与方法论记录。
+
+---
+
+## 1. 首次公开审计结论摘要（2026-11-20 基线记录）
 
 | 项 | 结果 |
 |---|---|

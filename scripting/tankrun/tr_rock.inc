@@ -14,9 +14,18 @@
 #define TR_FIRST_ROCK_TERRAIN_GRACE 6.0
 #define TR_FIRST_ROCK_EXIT_CLAW_GRACE 1.75
 #define TR_ROCK_SETTLE_MAX_AGE 15.0
+#define TR_QUICK_ROCK_FACE_DOT_MIN 0.90
+#define TR_QUICK_ROCK_ALLOW_RANGE_GRACE 0.45
+#define TR_QUICK_ROCK_TURN_RATE 420.0
+#define TR_QUICK_ROCK_AIM_RATE 360.0
 
 DynamicDetour g_hFirstRockClawGate;
 ConVar g_cvAiAbilities;
+ConVar g_cvTankThrowAllowRange;
+ConVar g_cvTankThrowLoftRate;
+ConVar g_cvTankThrowMaxLoft;
+ConVar g_cvTankThrowForce;
+ConVar g_cvTankThrowLeadFactor;
 
 int g_iStatThrowActivate = 0;
 int g_iStatThrowGateBlocked = 0;
@@ -28,10 +37,41 @@ int g_iStatChooseVictim = 0;
 int g_iTankRockLastRef[MAXPLAYERS + 1];
 float g_fTankRockReleaseClock[MAXPLAYERS + 1];
 int g_iTankRockThrowActivity[MAXPLAYERS + 1];
+bool g_bQuickFirstRockThrow[MAXPLAYERS + 1];
+bool g_bQuickRockViewInit[MAXPLAYERS + 1];
+float g_fQuickRockView[MAXPLAYERS + 1][3];
+float g_fTankQuickInjectedAt[MAXPLAYERS + 1];
+int g_iTankQuickTargetUid[MAXPLAYERS + 1];
+float g_fTankQuickAlignUntil[MAXPLAYERS + 1];
+float g_fTankQuickAllowBandSince[MAXPLAYERS + 1];
+
+void TR_ClearQuickFirstRockThrow(int tank)
+{
+    if (tank < 1 || tank > MaxClients) return;
+    g_bQuickFirstRockThrow[tank] = false;
+    g_bQuickRockViewInit[tank] = false;
+    g_fTankQuickInjectedAt[tank] = 0.0;
+}
+
+void TR_ClearQuickFirstRockState(int tank)
+{
+    if (tank < 1 || tank > MaxClients) return;
+    g_bQuickFirstRockThrow[tank] = false;
+    g_bQuickRockViewInit[tank] = false;
+    g_fTankQuickInjectedAt[tank] = 0.0;
+    g_iTankQuickTargetUid[tank] = 0;
+    g_fTankQuickAlignUntil[tank] = 0.0;
+    g_fTankQuickAllowBandSince[tank] = 0.0;
+}
 
 void TR_InstallFirstRockClawGate()
 {
     g_cvAiAbilities = FindConVar("z_allow_ai_to_use_abilities");
+    g_cvTankThrowAllowRange = FindConVar("tank_throw_allow_range");
+    g_cvTankThrowLoftRate = FindConVar("tank_throw_loft_rate");
+    g_cvTankThrowMaxLoft = FindConVar("tank_throw_max_loft_angle");
+    g_cvTankThrowForce = FindConVar("z_tank_throw_force");
+    g_cvTankThrowLeadFactor = FindConVar("tank_throw_lead_time_factor");
 
     bool enabled;
     if (GetFeatureStatus(FeatureType_Native, "DynamicDetour.DynamicDetour") == FeatureStatus_Available)
@@ -223,15 +263,7 @@ void TR_OnRockCancelled(int tank, const char[] reason)
         return;
     }
     g_iStatThrowStaggerCancel++;
-    g_fTankPendingActivation[tank] = 0.0;
-    g_RockMotion[tank].activating = false;
-    g_RockMotion[tank].animationRequested = false;
-    TR_Glow_EndNativeThrow(tank);
-    if (g_RockMotion[tank].windupUntil > 0.0)
-    {
-        TR_EndRockWindup(tank, now, reason);
-        TR_PostThinkRockView(tank);
-    }
+    TR_EndRockWindup(tank, now, reason, false);
     if (!g_bTankFirstRockDone[tank])
     {
         // 方案1b：已触发 CThrow 起手后遭硬直打断，原生已进入长冷却（Tank Run 为 999999s），视为首石消耗并解锁近战防木桩。
@@ -332,6 +364,7 @@ void TR_CloseRockWindow(int tank, bool success, const char[] reason, bool markDo
     g_fTankPendingActivation[tank] = 0.0;
     g_bTankQuickPulseOff[tank] = false;
     g_iTankCachedQuickTarget[tank] = 0;
+    TR_ClearQuickFirstRockState(tank);
     if (success && (wasOpen || wasPending))
     {
         g_iStatFirstRockSuccess++;
@@ -393,7 +426,13 @@ MRESReturn TR_DetourFirstRockClaw(int claw)
     if (!TR_FeatureEnabled() || !TR_IsClawDamageEntity(claw) || !HasEntProp(claw, Prop_Data, "m_hOwner")) return MRES_Ignored;
     int tank = GetEntPropEnt(claw, Prop_Data, "m_hOwner");
     if (!TR_IsAiTank(tank)) return MRES_Ignored;
-    if (TR_ClawPolicyBlocks(tank, GetGameTime())) return MRES_Supercede;
+    if (TR_BaitRockIsPunchLocked(tank))
+    {
+        TR_BaitRockNotePunchBlocked(tank, "CTankClaw::PrimaryAttack");
+        TR_Bait_CancelPendingOnPunchLock(tank);
+        return MRES_Supercede;
+    }
+    if (TR_ShouldBlockClaw(tank, GetGameTime())) return MRES_Supercede;
     if (!TR_FirstRockEnabled()) return MRES_Ignored;
     if (!g_bTankTracked[tank] || g_iTankUserId[tank] != GetClientUserId(tank)) TR_TrackTank(tank, "首个原生拳击请求");
     if (!g_bTankFirstContact[tank]) TR_UpdateFirstContact(tank, true);
@@ -454,12 +493,18 @@ public Action L4D_OnDoAnimationEvent(int client, int &event, int &variantParam)
     }
     if (event == view_as<int>(PLAYERANIMEVENT_HAND_ATTACK) || event == view_as<int>(PLAYERANIMEVENT_HAND_LOW_ATTACK))
     {
+        if (TR_BaitRockIsPunchLocked(client))
+        {
+            TR_BaitRockNotePunchBlocked(client, "出拳动画");
+            TR_Bait_CancelPendingOnPunchLock(client);
+            return Plugin_Handled;
+        }
         if (TR_FirstRockClawGuard(client, GetGameTime()))
         {
             TR_LogBlockedFirstRockClaw(client, "出拳动画");
             return Plugin_Handled;
         }
-        if (TR_ClawPolicyBlocks(client, GetGameTime())) return Plugin_Handled;
+        if (TR_ShouldBlockClaw(client, GetGameTime())) return Plugin_Handled;
     }
     return Plugin_Continue;
 }
@@ -473,11 +518,29 @@ public void L4D_OnDoAnimationEvent_Post(int client, int event, int variantParam)
         // CThrow emits this only after passing its initial eligibility gates.
         float now = GetGameTime();
         g_fTankPendingActivation[client] = now;
+        float quickDt = GetEngineTime() - g_fTankQuickInjectedAt[client];
+        if (g_fTankQuickInjectedAt[client] > 0.0 && quickDt >= 0.0 && quickDt <= 0.25)
+        {
+            g_bQuickFirstRockThrow[client] = true;
+        }
         TR_BaitRockNativeWindup(client);
         if (g_RockMotion[client].animationRequested)
         {
             TR_ConfirmRockWindup(client, now);
-            TR_PostThinkRockView(client);
+            if (g_RockMotion[client].locked)
+            {
+                float curEye[3], initDesired[3];
+                GetClientEyeAngles(client, curEye);
+                if (TR_GetControlledRockView(client, now, curEye, initDesired))
+                {
+                    TeleportEntity(client, NULL_VECTOR, initDesired, NULL_VECTOR);
+                    float cleanRot[3];
+                    cleanRot[0] = 0.0;
+                    cleanRot[1] = initDesired[1];
+                    cleanRot[2] = 0.0;
+                    SetEntPropVector(client, Prop_Send, "m_angRotation", cleanRot);
+                }
+            }
         }
         TR_Glow_BeginNativeThrow(client);
         return;
@@ -709,28 +772,67 @@ bool TR_TryQuickFirstRock(int tank, float now, bool triedPunch, int &buttons, fl
         }
     }
 
-    if (target <= 0) return false;
+    if (target <= 0)
+    {
+        g_fTankQuickAllowBandSince[tank] = 0.0;
+        g_fTankQuickAlignUntil[tank] = 0.0;
+        return false;
+    }
 
-    // 对准目标并按 1-tick 交替脉冲注入 IN_ATTACK2，确保无论引擎检测按住或上升沿都能 10–20ms 内触发 CThrow。
-    float eye[3], targetPos[3], vec[3], aimAng[3];
-    GetClientEyePosition(tank, eye);
+    // 1) 不抢截原生可投距离（>= tank_throw_allow_range）：非紧急禁拳态优先让位原生 ThrowRockAimHelper 分支 A+B
+    float allowRange = g_cvTankThrowAllowRange != null ? g_cvTankThrowAllowRange.FloatValue : 250.0;
+    if (allowRange < 50.0) allowRange = 250.0;
+    if (!triedPunch && dist >= allowRange)
+    {
+        if (g_fTankQuickAllowBandSince[tank] <= 0.0)
+            g_fTankQuickAllowBandSince[tank] = now;
+        if ((now - g_fTankQuickAllowBandSince[tank]) < TR_QUICK_ROCK_ALLOW_RANGE_GRACE)
+            return false;
+    }
+    else
+    {
+        g_fTankQuickAllowBandSince[tank] = 0.0;
+    }
+
+    // 2) 面向夹角门禁（FOV dot >= 0.90，即偏角 <= ~25.8°）：未对准前由 SDKHook_PostThink Pre 平滑转向，严禁背身/大侧身强按 IN_ATTACK2
+    float tankPos[3], targetPos[3], curEye[3], flatAng[3], tankFwd[3], toTargetFlat[3];
+    GetClientAbsOrigin(tank, tankPos);
     GetClientAbsOrigin(target, targetPos);
-    targetPos[2] += 45.0;
-    MakeVectorFromPoints(eye, targetPos, vec);
-    GetVectorAngles(vec, aimAng);
-    float loft = dist * 0.01;
-    if (loft > 3.0) loft = 3.0;
-    aimAng[0] -= loft;
-    if (aimAng[0] < -89.0) aimAng[0] = -89.0;
-    if (aimAng[0] > 89.0) aimAng[0] = 89.0;
-    angles[0] = aimAng[0];
-    angles[1] = aimAng[1];
+    GetClientEyeAngles(tank, curEye);
+    flatAng[0] = 0.0;
+    flatAng[1] = curEye[1];
+    flatAng[2] = 0.0;
+    GetAngleVectors(flatAng, tankFwd, NULL_VECTOR, NULL_VECTOR);
+    tankFwd[2] = 0.0;
+    NormalizeVector(tankFwd, tankFwd);
+    MakeVectorFromPoints(tankPos, targetPos, toTargetFlat);
+    toTargetFlat[2] = 0.0;
+    float flatDist = NormalizeVector(toTargetFlat, toTargetFlat);
+
+    g_iTankQuickTargetUid[tank] = GetClientUserId(target);
+    if (flatDist > 1.0 && GetVectorDotProduct(tankFwd, toTargetFlat) < TR_QUICK_ROCK_FACE_DOT_MIN)
+    {
+        buttons &= ~(IN_ATTACK | IN_ATTACK2);
+        g_bTankQuickPulseOff[tank] = false;
+        g_fTankQuickAlignUntil[tank] = now + 0.15;
+        return true;
+    }
+    g_fTankQuickAlignUntil[tank] = 0.0;
+
+    // 3) 已对准目标：计算原生等价抛射预瞄角并按 1-tick 交替脉冲注入 IN_ATTACK2
+    float aimAng[3];
+    if (TR_ComputeNativeEquivalentRockAim(tank, target, aimAng))
+    {
+        angles[0] = aimAng[0];
+        angles[1] = aimAng[1];
+    }
 
     buttons &= ~IN_ATTACK;
     if (!g_bTankQuickPulseOff[tank])
     {
         buttons |= IN_ATTACK2;
         g_bTankQuickPulseOff[tank] = true;
+        g_fTankQuickInjectedAt[tank] = GetEngineTime();
     }
     else
     {
@@ -757,27 +859,170 @@ bool TR_TryQuickFirstRock(int tank, float now, bool triedPunch, int &buttons, fl
     return true;
 }
 
+int TR_ResolveQuickRockAimTarget(int tank)
+{
+    if (g_iTankQuickTargetUid[tank] > 0)
+    {
+        int cached = GetClientOfUserId(g_iTankQuickTargetUid[tank]);
+        if (TR_IsSurvivor(cached)) return cached;
+    }
+    int chosen = g_iTankChosenTarget[tank];
+    if (chosen > 0 && chosen <= MaxClients && TR_IsSurvivor(chosen)) return chosen;
+    float dummyDist;
+    return TR_FindNearestQuickThrowTarget(tank, dummyDist);
+}
+
+bool TR_ComputeNativeEquivalentRockAim(int tank, int target, float outAngles[3])
+{
+    if (!TR_IsTankClient(tank) || !TR_IsSurvivor(target)) return false;
+
+    float tankEye[3], targetOrigin[3], mins[3], maxs[3], targetCenter[3];
+    GetClientEyePosition(tank, tankEye);
+    GetClientAbsOrigin(target, targetOrigin);
+    GetClientMins(target, mins);
+    GetClientMaxs(target, maxs);
+    for (int axis = 0; axis < 3; axis++)
+    {
+        targetCenter[axis] = targetOrigin[axis] + 0.5 * (mins[axis] + maxs[axis]);
+    }
+
+    float dist = GetVectorDistance(tankEye, targetCenter);
+    float loftRate = g_cvTankThrowLoftRate != null ? g_cvTankThrowLoftRate.FloatValue : 0.01;
+    float maxLoft = g_cvTankThrowMaxLoft != null ? g_cvTankThrowMaxLoft.FloatValue : 30.0;
+    float force = g_cvTankThrowForce != null ? g_cvTankThrowForce.FloatValue : 800.0;
+    float leadFactor = g_cvTankThrowLeadFactor != null ? g_cvTankThrowLeadFactor.FloatValue : 0.5;
+    if (force < 100.0) force = 800.0;
+
+    float loftDeg = dist * loftRate;
+    if (loftDeg < 0.0) loftDeg = 0.0;
+    if (loftDeg > maxLoft) loftDeg = maxLoft;
+
+    float dxLead = 0.0, dyLead = 0.0;
+    char diff[32];
+    TR_GetDifficulty(diff, sizeof(diff));
+    if (!StrEqual(diff, "Easy", false) && HasEntProp(target, Prop_Data, "m_vecVelocity"))
+    {
+        float vel[3];
+        GetEntPropVector(target, Prop_Data, "m_vecVelocity", vel);
+        float leadTime = (dist / force) + leadFactor;
+        if (leadTime < 0.0) leadTime = 0.0;
+        dxLead = vel[0] * leadTime;
+        dyLead = vel[1] * leadTime;
+        // 近距（包括 <= 64u 冲脸骗饼）保护：限制水平预测位移不超过当前距离的 65%，绝不将瞄准点推到 Tank 身后
+        float leadLen = SquareRoot(dxLead * dxLead + dyLead * dyLead);
+        float maxLead = dist * 0.65;
+        if (leadLen > maxLead && leadLen > 0.001)
+        {
+            float ratio = maxLead / leadLen;
+            dxLead *= ratio;
+            dyLead *= ratio;
+        }
+    }
+
+    float aimPos[3], aimVec[3];
+    aimPos[0] = targetCenter[0] + dxLead;
+    aimPos[1] = targetCenter[1] + dyLead;
+    aimPos[2] = targetCenter[2] + Tangent(DegToRad(loftDeg)) * dist;
+
+    MakeVectorFromPoints(tankEye, aimPos, aimVec);
+    GetVectorAngles(aimVec, outAngles);
+    outAngles[0] = TR_ViewDelta(outAngles[0], 0.0);
+    if (outAngles[0] < -89.0) outAngles[0] = -89.0;
+    if (outAngles[0] > 89.0) outAngles[0] = 89.0;
+    outAngles[1] = TR_ViewDelta(outAngles[1], 0.0);
+    outAngles[2] = 0.0;
+    return true;
+}
+
+void TR_UpdateQuickFirstRockAimPre(int tank, float now, const float current[3])
+{
+    if (g_RockMotion[tank].locked)
+    {
+        g_bQuickRockViewInit[tank] = false;
+        return;
+    }
+
+    bool inQuickWindup = g_bQuickFirstRockThrow[tank] && TR_IsTankThrowPending(tank);
+    bool inPreAlign = !inQuickWindup && now <= g_fTankQuickAlignUntil[tank] && TR_FirstRockPending(tank, now);
+    if (!inQuickWindup && !inPreAlign)
+    {
+        g_bQuickRockViewInit[tank] = false;
+        return;
+    }
+
+    int target = TR_ResolveQuickRockAimTarget(tank);
+    if (target <= 0) return;
+
+    float goal[3];
+    if (!TR_ComputeNativeEquivalentRockAim(tank, target, goal)) return;
+
+    if (!g_bQuickRockViewInit[tank])
+    {
+        g_fQuickRockView[tank][0] = TR_ViewDelta(current[0], 0.0);
+        g_fQuickRockView[tank][1] = TR_ViewDelta(current[1], 0.0);
+        g_fQuickRockView[tank][2] = 0.0;
+        g_bQuickRockViewInit[tank] = true;
+    }
+
+    float rate = inQuickWindup ? TR_QUICK_ROCK_AIM_RATE : TR_QUICK_ROCK_TURN_RATE;
+    float maxStep = rate * GetTickInterval();
+    for (int axis = 0; axis < 2; axis++)
+    {
+        float delta = TR_ViewDelta(goal[axis], g_fQuickRockView[tank][axis]);
+        if (delta > maxStep) delta = maxStep;
+        else if (delta < -maxStep) delta = -maxStep;
+        g_fQuickRockView[tank][axis] = TR_ViewDelta(g_fQuickRockView[tank][axis] + delta, 0.0);
+    }
+
+    if (FloatAbs(TR_ViewDelta(g_fQuickRockView[tank][0], current[0])) >= 0.05
+        || FloatAbs(TR_ViewDelta(g_fQuickRockView[tank][1], current[1])) >= 0.05)
+    {
+        TeleportEntity(tank, NULL_VECTOR, g_fQuickRockView[tank], NULL_VECTOR);
+    }
+}
+
 public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float move[3], float angles[3],
     int &weapon, int &subtype, int &cmdnum, int &tickcount, int &seed, int mouse[2])
 {
     HS_OnPlayerRunCmd(client, buttons, impulse, angles);
     if (!TR_AttackControlsActive(client)) return Plugin_Continue;
+    TR_EnsureRockPostThinkHook(client);
     float now = GetGameTime();
     bool changed = TR_ControlRockCmd(client, now, move, angles);
+    if (g_bQuickFirstRockThrow[client] && TR_IsTankThrowPending(client))
+    {
+        // 等效原生 Locomotion->Stop("Throwing rock")：防止极速首石前摇期间继续前冲滑入近身回拉区
+        if (move[0] != 0.0 || move[1] != 0.0)
+        {
+            move[0] = 0.0;
+            move[1] = 0.0;
+            changed = true;
+        }
+    }
     if (TR_FirstRockEnabled())
     {
         if (!g_bTankTracked[client] || g_iTankUserId[client] != GetClientUserId(client)) TR_TrackTank(client, "首个 Tank 输入帧");
         if (!g_bTankFirstContact[client]) TR_UpdateFirstContact(client, true);
     }
+    bool baitRockPunchLocked = TR_BaitRockIsPunchLocked(client);
+    if (baitRockPunchLocked)
+    {
+        TR_Bait_CancelPendingOnPunchLock(client);
+    }
     bool triedPunchBlocked = false;
     if ((buttons & IN_ATTACK) != 0)
     {
         bool firstRockBlocked = TR_FirstRockClawGuard(client, now, false);
-        if (firstRockBlocked || TR_ClawPolicyBlocks(client, now))
+        if (baitRockPunchLocked || firstRockBlocked || TR_ClawPolicyBlocks(client, now))
         {
+            // 仅剥离主攻击 IN_ATTACK（完整保留 IN_ATTACK2 投石输入）
             buttons &= ~IN_ATTACK;
             changed = true;
-            if (firstRockBlocked)
+            if (baitRockPunchLocked)
+            {
+                TR_BaitRockNotePunchBlocked(client, "OnPlayerRunCmd");
+            }
+            else if (firstRockBlocked)
             {
                 triedPunchBlocked = true;
                 TR_LogBlockedFirstRockClaw(client, "主攻击输入");
@@ -1063,6 +1308,11 @@ public Action L4D_OnCThrowActivate(int ability)
         }
         float now = GetGameTime();
         g_fTankLastThrowAttempt[tank] = now;
+        float quickDt = GetEngineTime() - g_fTankQuickInjectedAt[tank];
+        if (g_fTankQuickInjectedAt[tank] > 0.0 && quickDt >= 0.0 && quickDt <= 0.25)
+        {
+            g_bQuickFirstRockThrow[tank] = true;
+        }
         if (TR_FirstRockEnabled() && TR_IsAiTank(tank))
         {
             if (!g_bTankTracked[tank] || g_iTankUserId[tank] != GetClientUserId(tank)) TR_TrackTank(tank, "首次投石检查");
@@ -1162,6 +1412,8 @@ public Action L4D_TankRock_OnRelease(int tank, int rock, float vecPos[3], float 
         return Plugin_Continue;
     }
 
+    TR_BaitRockOnReleasePre(tank, rock, vecPos);
+
     int who = 0;
     float dist = TR_NearestSurvivorDistance(vecPos, who);
     float speed = SquareRoot(vecVel[0] * vecVel[0] + vecVel[1] * vecVel[1] + vecVel[2] * vecVel[2]);
@@ -1193,14 +1445,13 @@ public void L4D_TankRock_OnRelease_Post(int tank, int rock, const float vecPos[3
         && GetEntityClassname(rock, classname, sizeof(classname)) && StrEqual(classname, "tank_rock");
     if (TR_IsTankClient(tank))
     {
-        if (liveRock && GetVectorLength(vecVel) > 0.0) TR_BaitRockReleased(-1, tank, rock);
+        if (liveRock && GetVectorLength(vecVel) > 0.0) TR_BaitRockReleased(-1, tank, rock, vecPos);
         TR_BaitRockCancelWindup(tank);
         g_fTankPendingActivation[tank] = 0.0;
         TR_Glow_EndNativeThrow(tank);
         if (TR_AttackControlsActive(tank))
         {
-            TR_EndRockWindup(tank, GetGameTime(), liveRock ? "真实离手" : "释放未确认");
-            TR_PostThinkRockView(tank);
+            TR_EndRockWindup(tank, GetGameTime(), liveRock ? "真实离手" : "释放未确认", liveRock);
         }
         if (liveRock)
         {
@@ -1215,6 +1466,7 @@ public void L4D_TankRock_OnRelease_Post(int tank, int rock, const float vecPos[3
             }
         }
     }
+    TR_BaitRockOnReleasePostCleanup(rock);
     if (!liveRock)
     {
         TR_Log("投石释放后未确认石头实体：Tank=%d rock=%d class=%s", tank, rock, classname);
@@ -1254,6 +1506,12 @@ public void L4D_TankClaw_DoSwing_Pre(int tank, int claw)
     {
         return;
     }
+    if (TR_BaitRockIsPunchLocked(tank))
+    {
+        TR_BaitRockNotePunchBlocked(tank, "DoSwing_Pre");
+        TR_Bait_CancelPendingOnPunchLock(tank);
+        return;
+    }
     g_iStatSwings++;
     if (TR_IsTankClient(tank))
     {
@@ -1280,6 +1538,12 @@ public void L4D_TankClaw_GroundPound_Pre(int tank, int claw)
     {
         return;
     }
+    if (TR_BaitRockIsPunchLocked(tank))
+    {
+        TR_BaitRockNotePunchBlocked(tank, "GroundPound_Pre");
+        TR_Bait_CancelPendingOnPunchLock(tank);
+        return;
+    }
     g_iStatSwings++;
     if (TR_IsTankClient(tank))
     {
@@ -1295,6 +1559,12 @@ public Action L4D_TankClaw_OnPlayerHit_Pre(int tank, int claw, int player)
     if (!TR_FeatureEnabled())
     {
         return Plugin_Continue;
+    }
+    if (TR_IsSurvivor(player) && TR_BaitRockIsPunchLocked(tank))
+    {
+        TR_BaitRockNotePunchBlocked(tank, "OnPlayerHit_Pre");
+        TR_Bait_CancelPendingOnPunchLock(tank);
+        return Plugin_Handled;
     }
     if (TR_IsSurvivor(player) && TR_FirstRockClawGuard(tank, GetGameTime(), true))
     {

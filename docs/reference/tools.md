@@ -6,8 +6,8 @@
 
 | 插件 | 版本 | 命令 | ConVar | 用途 |
 |---|---|---|---|---|
-| `tankrun_capacity` | 1.3.0 | `sm_tank_capacity_status` | `tankrun_capacity_*` (5) | 服务端补位 Tank，突破原版槽位上限 |
-| `tankrun_human_seats` | 1.1.0 | `sm_jg` / `sm_join` | `tankrun_human_seats` | 真人幸存者席位与 Bot 清理 |
+| `tankrun_capacity` | 1.3.0 | `sm_tank_capacity_status` | `tankrun_capacity_*` (5) | 服务端补位 Tank，突破原版槽位上限（控制中心已内嵌） |
+| `tankrun_human_seats` | 1.3.0 | `sm_jg` / `sm_join` | `tankrun_human_seats` / `tankrun_afk_timeout` | 真人幸存者席位、按需补 Bot 与挂机清位（v2.3 起控制中心已内嵌） |
 | `tankrun_tick_telemetry` | 1.2.0 | `sm_tank_tick` | — | Tick 速率与 Tank 数量采样 |
 | `tankrun_spawn_logger` | 0.2.3 | — | — | 出生/死亡/回合事件记录（只读） |
 | `tankrun_m08_probe` | 1.0.0 | `sm_m08_begin` / `sm_m08_end` | — | M08 首石归因记录 |

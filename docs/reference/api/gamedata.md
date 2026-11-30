@@ -1,9 +1,12 @@
 # gamedata 与原生签名
 
-控制中心包含两个可选 gamedata 文件，均只针对已静态实证的 Windows x86 `server.dll` 构建，缺失或不匹配时均安全降级、不崩溃：
+控制中心包含三个可选 gamedata 文件，均只针对已静态实证的 Windows x86 `server.dll` 构建（`PatchVersion 2.2.4.3`，SHA256 `a93ec916…`），缺失或不匹配时均自动安全降级、不崩溃：
 
-1. `gamedata/tankrun_firstrock.txt`：原生 `CTankClaw::PrimaryAttack` 禁拳签名（DHooks detour）。
+1. `gamedata/tankrun_firstrock.txt`：原生 `CTankClaw::PrimaryAttack` 禁拳签名（DHooks Pre-detour）。
 2. `gamedata/tankrun_wipe.txt`：`CDirector::m_RestartTimer` 结构体偏移（`windows = 616` / `0x268`），用于合作团灭（`mission_lost`）后缩短原版 7.0 秒等待并同步客户端黑屏淡出；加载前校验 Windows 平台，运行时执行 NaN 安全的正向双区间校验（`|duration - 7.0| <= 0.25` 且 `5.5 <= remaining <= 7.5`），任意不匹配时安全回退原版 7.0 秒、绝不写内存。
+3. `gamedata/tankrun_rocktarget.txt`：7 个只读 DHooks 观测签名（`TankAttack::ThrowRockHelper`、`TankAttack::OnContact`、`TankBehavior::Update`、`TankBehavior::OnContact`、`NextBotPlayer::PressMeleeButton`、`CFuelBarrelProp::Explode`、`CFuelBarrelPiece::SpawnFire`）与 9 个结构体/指令偏移，用于原生 AI Tank 投石锁定目标穿墙描边、近距骗石目标读取、骗拳拍障区分及油桶火焰友伤归因；加载时执行平台、签名、偏移与指令字节校验，不符时仅关闭受影响的原生观测子路径。
+
+> **外部依赖 gamedata 可选复用说明**：除上述随包分发的 3 份自有 `gamedata` 文件外，`scripting/tankrun/tr_v23_rules.inc`（死门模式）在运行时还会通过 `LoadGameConfigFile("left4dhooks.l4d2")` 可选读取外部依赖 Left4DHooks 自带的 `L4DD::CDirector::GetScriptValueInt` 配置。本仓库**不拷贝、不分发** `left4dhooks.l4d2`；若环境中未提供对应项，相关调用会自动安全降级。
 
 ## 内容
 

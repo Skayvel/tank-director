@@ -5,7 +5,9 @@
 | 文件 | 位置 | 谁生成 | 说明 |
 |---|---|---|---|
 | 插件二进制 | `addons/sourcemod/plugins/tankdirector_menu.smx` | 发布包 | 唯一需要安装的插件文件 |
-| gamedata 签名 | `addons/sourcemod/gamedata/tankrun_firstrock.txt` | 发布包 | DHooks 原生 detour 的位置来源 |
+| 首石禁拳签名 | `addons/sourcemod/gamedata/tankrun_firstrock.txt` | 发布包 | `CTankClaw::PrimaryAttack` 原生 detour 签名 |
+| 团灭快进偏移 | `addons/sourcemod/gamedata/tankrun_wipe.txt` | 发布包 | `CDirector::m_RestartTimer` 偏移（带双区间校验） |
+| 目标/接触/油桶签名 | `addons/sourcemod/gamedata/tankrun_rocktarget.txt` | 发布包 | 投石目标描边、骗拳接触区分与油桶火焰归因只读签名/偏移 |
 | 运行日志 | `addons/sourcemod/logs/tankrun_control.log` | 插件 | 追加写入，含事件与决策记录 |
 | 诊断快照 | `addons/sourcemod/logs/tankrun_control_dump.txt` | `sm_tank_dump` | 覆盖写入 |
 | 设置持久化 | `addons/sourcemod/configs/tankrun_control_settings.cfg` | 插件 | KeyValues，保存菜单持久设置 |
@@ -67,7 +69,7 @@
 
 | 类别 | 示例文本 | 用途 |
 |---|---|---|
-| 加载 | `插件已加载 v2.2.11：注册参数 81 项，日志 ...` | 确认实际加载的版本 |
+| 加载 | `插件已加载 v2.3.3：注册参数 92 项，日志 ...` | 确认实际加载的版本 |
 | 依赖 | `依赖探测（静态）：Left4DHooks=可用 SDKHooks=可用 地图运行=是` | 排障第一步 |
 | 首石入口 | `严格首石拳击入口：已启用原生 CTankClaw::PrimaryAttack 拦截` / `...签名或扩展不可用，使用输入、动画和命中保护` | 判断 detour 是否装上 |
 | 首石窗口 | `首石等待落地：Tank#N userid=M` / `首石落地恢复：...` | 攀跳时序 |

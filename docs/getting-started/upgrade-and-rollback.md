@@ -2,11 +2,13 @@
 
 ## 升级前必做
 
-1. **备份现有 SMX 与 gamedata**（两个字都要）：
+1. **备份现有 SMX 与全部 gamedata**：
 
    ```
    addons/sourcemod/plugins/tankdirector_menu.smx
    addons/sourcemod/gamedata/tankrun_firstrock.txt
+   addons/sourcemod/gamedata/tankrun_wipe.txt
+   addons/sourcemod/gamedata/tankrun_rocktarget.txt
    ```
 
 2. **记录当前参数读数**：控制台 `sm_tank_params`，把输出贴到文本文件。
@@ -53,7 +55,8 @@ sm plugins load tankdirector_menu
 
 | 版本 | 文件 | SHA256（前 16 位） |
 |---|---|---|
-| 2.2.11 | `dist/TankRun-Control-Center-v2.2.11.zip`（内置 `tankdirector_menu.smx`） | `ACEC74E98B753553` |
+| 2.3.3 | `dist/TankRun-Control-Center-v2.3.3.zip`（内置 `tankdirector_menu.smx`） | `4B2B9BCF86298E53` |
+| 2.2.11 | GitHub Release `v2.2.11`（内置 `tankdirector_menu.smx`） | `ACEC74E98B753553` |
 | 2.2.8 | `build/releases/2.2.8/tankdirector_menu.smx` | `07B63555DCEAF4A1` |
 | 2.2.7 | `build/releases/2.2.7/tankdirector_menu.smx` | `63954CA566B1423C` |
 | 2.2.6 | `build/releases/2.2.6/tankdirector_menu.smx` | `F4CFCE3FED337764` |
@@ -99,7 +102,7 @@ sm_tank_set tankrun_script_tank_limit 8
 
 1. `sm plugins unload tankdirector_menu`
 2. 删除 `addons/sourcemod/plugins/tankdirector_menu.smx`
-3. 删除 `addons/sourcemod/gamedata/tankrun_firstrock.txt`
+3. 删除 `addons/sourcemod/gamedata/tankrun_firstrock.txt`、`tankrun_wipe.txt`、`tankrun_rocktarget.txt`
 4. 可选：清理插件生成的文件
 
    ```
@@ -116,6 +119,7 @@ sm_tank_set tankrun_script_tank_limit 8
 
 | 从 | 到 | 注意 |
 |---|---|---|
+| 2.3.3 | 2.2.11 | 2.3.3 新增二号规则菜单（`!tank2`）、死门/免友伤/免涉水减速、骗拳与近距骗石处死、投石目标穿墙描边、内嵌真人席位与挂机清位、跳过开场与团灭快进，并新增 `tankrun_wipe.txt` 与 `tankrun_rocktarget.txt`；回滚到 2.2.11 后上述命令与 ConVar 不再生效 |
 | 2.2.11 | 2.2.8 | 2.2.11 引入分阶段拳种/距离与投石视角控制（`tr_attacks.inc`）、方案 1b 首石（默认 `tankrun_firstrock_timeout=0`、近距极速扔饼、障碍物拍打开关）、次帧槽位回收及目标跳过倒地/滞回；旧版配置不含这些 ConVar |
 | 2.2.x | 2.1.x | 2.2 引入统一生成调度与内嵌补位；回到 2.1 后「补位 Tank」概念消失，槽位满即停 |
 | 2.2.7 / 2.2.8 | 2.2.5 / 2.2.6 | 2.2.7 移除了插件侧的专家预判改写，交还引擎；`tankrun_rock_expert_lock` 参数已不存在 |

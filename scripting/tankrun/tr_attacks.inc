@@ -28,6 +28,16 @@ enum struct TR_RockMotion
 }
 
 TR_RockMotion g_RockMotion[MAXPLAYERS + 1];
+int g_iRockPostThinkHookUid[MAXPLAYERS + 1];
+
+void TR_EnsureRockPostThinkHook(int client)
+{
+    if (client < 1 || client > MaxClients || !IsClientInGame(client)) return;
+    int uid = GetClientUserId(client);
+    if (uid <= 0 || g_iRockPostThinkHookUid[client] == uid) return;
+    g_iRockPostThinkHookUid[client] = uid;
+    SDKHook(client, SDKHook_PostThink, TR_PrePostThinkRockView);
+}
 
 bool TR_AttackControlsActive(int tank)
 {
@@ -43,6 +53,8 @@ void TR_ClearRockMotion(int tank)
     g_RockMotion[tank] = reset;
     if (tank >= 1 && tank <= MaxClients)
     {
+        TR_EnsureRockPostThinkHook(tank);
+        TR_ClearQuickFirstRockState(tank);
         g_fTankPendingActivation[tank] = 0.0;
         TR_Glow_EndNativeThrow(tank);
     }
@@ -95,6 +107,47 @@ bool TR_ClawPolicyBlocks(int tank, float now, int victim = 0)
     return true;
 }
 
+bool TR_ShouldBlockClaw(int tank, float now, int victim = 0)
+{
+    if (TR_BaitRockIsPunchLocked(tank))
+    {
+        return true;
+    }
+    return TR_ClawPolicyBlocks(tank, now, victim);
+}
+
+// 严格校验伤害来源是否为 Tank 爪击武器实体（weapon_tank_claw / tank_claw）或倒地砸地拳自身震击：
+// 显式排除 tank_rock、prop_physics 等一切非爪击外部伤害实体，绝不把在飞原石自身伤害误拦成 0。
+bool TR_IsStrictTankClawDamage(int attacker, int inflictor, int weapon, int damagetype)
+{
+    if (attacker < 1 || attacker > MaxClients || !TR_IsAiTank(attacker))
+    {
+        return false;
+    }
+    if ((damagetype & (DMG_BURN | DMG_FALL | DMG_DROWN)) != 0)
+    {
+        return false;
+    }
+    if (inflictor > MaxClients && !TR_IsClawDamageEntity(inflictor))
+    {
+        return false;
+    }
+    if (weapon > MaxClients && !TR_IsClawDamageEntity(weapon))
+    {
+        return false;
+    }
+    if (TR_IsClawDamageEntity(weapon) || TR_IsClawDamageEntity(inflictor))
+    {
+        return true;
+    }
+    if (inflictor == attacker && weapon <= 0 && (damagetype & DMG_CLUB) != 0
+        && (damagetype & (DMG_BURN | DMG_FALL | DMG_DROWN)) == 0)
+    {
+        return true;
+    }
+    return false;
+}
+
 int TR_FindAttackType(const int[] sequences, int count, int sequence)
 {
     for (int i = 0; i < count; i++)
@@ -118,6 +171,7 @@ int TR_SelectAllowedAttack(int mask, int nativeType, int count)
 
 void TR_BeginRockActivation(int tank)
 {
+    TR_EnsureRockPostThinkHook(tank);
     g_RockMotion[tank].activating = true;
     g_RockMotion[tank].animationRequested = false;
     g_RockMotion[tank].animationSeen = false;
@@ -219,21 +273,34 @@ float TR_ViewDelta(float target, float current)
     return delta;
 }
 
-void TR_EndRockWindup(int tank, float now, const char[] reason)
+void TR_EndRockWindup(int tank, float now, const char[] reason, bool released = false)
 {
-    bool hadActive = g_RockMotion[tank].windupUntil > 0.0 || g_fTankPendingActivation[tank] > 0.0;
-    if (!hadActive) return;
+    bool hadActive = g_RockMotion[tank].windupUntil > 0.0 || g_fTankPendingActivation[tank] > 0.0
+        || g_RockMotion[tank].activating || g_RockMotion[tank].animationRequested;
+    if (!hadActive && !g_RockMotion[tank].locked) return;
     g_fTankPendingActivation[tank] = 0.0;
     g_RockMotion[tank].activating = false;
     g_RockMotion[tank].animationRequested = false;
     g_RockMotion[tank].windupUntil = 0.0;
-    g_RockMotion[tank].recoveryUntil = now + g_cvRockRecovery.FloatValue;
-    if (g_RockMotion[tank].locked)
-        g_RockMotion[tank].returnUntil = g_RockMotion[tank].recoveryUntil + 1.0;
+    g_RockMotion[tank].afterLockAt = 0.0;
+    TR_ClearQuickFirstRockThrow(tank);
+    if (released)
+    {
+        g_RockMotion[tank].recoveryUntil = now + g_cvRockRecovery.FloatValue;
+        if (g_RockMotion[tank].locked)
+            g_RockMotion[tank].returnUntil = g_RockMotion[tank].recoveryUntil + 1.0;
+    }
+    else
+    {
+        g_RockMotion[tank].locked = false;
+        g_RockMotion[tank].recoveryUntil = 0.0;
+        g_RockMotion[tank].returnUntil = 0.0;
+    }
     TR_BaitRockCancelWindup(tank);
     TR_Glow_EndNativeThrow(tank);
-    TR_LogEvent("投石阶段结束起手：Tank#%d 原因=%s 恢复=%.2f 锁定=%d 俯仰=%.2f 朝向=%.2f", tank, reason,
-        g_cvRockRecovery.FloatValue, g_RockMotion[tank].locked, g_RockMotion[tank].view[0], g_RockMotion[tank].view[1]);
+    TR_LogEvent("投石阶段结束起手：Tank#%d 原因=%s 已离手=%d 恢复=%.2f 锁定=%d 俯仰=%.2f 朝向=%.2f", tank, reason,
+        released ? 1 : 0, released ? g_cvRockRecovery.FloatValue : 0.0,
+        g_RockMotion[tank].locked, g_RockMotion[tank].view[0], g_RockMotion[tank].view[1]);
 }
 
 void TR_UpdateRockMotion(int tank, float now, const float angles[3])
@@ -323,32 +390,44 @@ bool TR_GetControlledRockView(int tank, float now, const float current[3], float
     return true;
 }
 
+public void TR_PrePostThinkRockView(int tank)
+{
+    if (!TR_AttackControlsActive(tank)) return;
+    float now = GetGameTime();
+    float current[3], desired[3];
+    GetClientEyeAngles(tank, current);
+    if (g_cvRockEnabled.BoolValue)
+    {
+        TR_UpdateRockMotion(tank, now, current);
+        if (TR_GetControlledRockView(tank, now, current, desired))
+        {
+            if (FloatAbs(TR_ViewDelta(desired[0], current[0])) >= 0.05
+                || FloatAbs(TR_ViewDelta(desired[1], current[1])) >= 0.05)
+            {
+                TeleportEntity(tank, NULL_VECTOR, desired, NULL_VECTOR);
+                GetClientEyeAngles(tank, current);
+                if (!g_RockMotion[tank].viewWriteFailed
+                    && (FloatAbs(TR_ViewDelta(desired[0], current[0])) >= 0.05
+                        || FloatAbs(TR_ViewDelta(desired[1], current[1])) >= 0.05))
+                {
+                    g_RockMotion[tank].viewWriteFailed = true;
+                    TR_Log("投石视角读回偏差：Tank#%d 请求=(%.2f,%.2f) 实际=(%.2f,%.2f)", tank,
+                        desired[0], desired[1], current[0], current[1]);
+                }
+            }
+            return;
+        }
+    }
+    TR_UpdateQuickFirstRockAimPre(tank, now, current);
+}
+
 void TR_PostThinkRockView(int tank)
 {
     if (!TR_AttackControlsActive(tank) || !g_cvRockEnabled.BoolValue) return;
     float now = GetGameTime();
-    float current[3], desired[3];
-    GetClientEyeAngles(tank, current);
-    TR_UpdateRockMotion(tank, now, current);
-    if (TR_GetControlledRockView(tank, now, current, desired))
+    if (!TR_InRockPhase(tank, now) && !g_RockMotion[tank].locked)
     {
-        if (FloatAbs(TR_ViewDelta(desired[0], current[0])) < 0.05
-            && FloatAbs(TR_ViewDelta(desired[1], current[1])) < 0.05) return;
-        TeleportEntity(tank, NULL_VECTOR, desired, NULL_VECTOR);
-        GetClientEyeAngles(tank, current);
-        if (!g_RockMotion[tank].viewWriteFailed
-            && (FloatAbs(TR_ViewDelta(desired[0], current[0])) >= 0.05
-                || FloatAbs(TR_ViewDelta(desired[1], current[1])) >= 0.05))
-        {
-            g_RockMotion[tank].viewWriteFailed = true;
-            TR_Log("投石视角读回偏差：Tank#%d 请求=(%.2f,%.2f) 实际=(%.2f,%.2f)", tank,
-                desired[0], desired[1], current[0], current[1]);
-        }
-        return;
-    }
-    if (!TR_InRockPhase(tank, now))
-    {
-        g_RockMotion[tank].lastView = current;
+        GetClientEyeAngles(tank, g_RockMotion[tank].lastView);
         g_RockMotion[tank].sampleTick = GetGameTickCount();
     }
 }

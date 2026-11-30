@@ -1,19 +1,19 @@
 # 依赖与版本要求
 
-控制中心 v2.2.11 的实际依赖，以及每项缺失时会发生什么。
+控制中心 v2.3.3 的实际依赖，以及每项缺失时会发生什么。
 
 ## 运行环境
 
 | 项目 | 要求 | 依据 |
 |---|---|---|
-| 游戏 | Left 4 Dead 2（Steam 版） | `tankdirector_menu.sp:37-41`：`GetEngineVersion() != Engine_Left4Dead2` 时 `SetFailState` |
+| 游戏 | Left 4 Dead 2（Steam 版） | `tankdirector_menu.sp`：`GetEngineVersion() != Engine_Left4Dead2` 时 `SetFailState` |
 | 服务端类型 | 专用服务器或本地（listen）服务器 | 两种都在项目内实测过 |
-| 操作系统 | **Windows** | `gamedata/tankrun_firstrock.txt` 只有 `windows` 平台签名 |
-| 游戏模式 | Tank Run（`mp_gamemode tankrun`） | 脚本字段、阶段判定、刷点规则都基于此模式 |
+| 操作系统 | **Windows** | `gamedata/tankrun_firstrock.txt`、`tankrun_wipe.txt`、`tankrun_rocktarget.txt` 仅提供 `windows` 平台签名/偏移 |
+| 游戏模式 | Tank Run（`mp_gamemode tankrun`） | 脚本字段、阶段判定、刷点规则与 v2.3 规则均基于此模式 |
 | Tick 基线 | 100 tick | 项目全部实测记录都在 100 tick 下；128 tick **未验证** |
-| 游戏构建 | `server.dll` 基线 `a93ec916…`；2026-11-25 更新版 `6c543884…` 已核验签名同样 1/1 唯一命中 | DHooks 签名按此两构建核对 |
+| 游戏构建 | `server.dll` 基线 `a93ec916…`；2026-11-25 更新版 `6c543884…` 已核验首石签名同样 1/1 唯一命中 | DHooks 签名与偏移均含运行期校验 |
 
-> **构建绑定**：`tankrun_firstrock.txt` 的签名注释写明该地址在 VA `0x103e3860`、对应上述 SHA256。游戏更新后该签名可能不再匹配，此时原生禁拳钩子会静默降级（见下文），插件其余功能不受影响。
+> **构建绑定**：3 份 `gamedata/*.txt` 的签名与偏移绑定上述 Windows x86 `server.dll`。游戏更新后若签名或指令字节不再匹配，对应的原生禁拳、团灭快进或原生投石目标/骗拳/油桶归因只读钩子会自动安全降级，插件其余功能不受影响。
 
 ## 必需组件
 

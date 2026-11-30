@@ -31,6 +31,8 @@ enum TCCombatAnimation
 #define TC_ROCK_TURN_TIMEOUT 0.90
 #define TC_ROCK_TURN_SETTLE 0.08
 #define TC_ROCK_TURN_STEP 36.0
+#define TC_ROCK_COMMIT_TURN_RATE 180.0
+#define TC_ROCK_STEADY_CYCLE 0.72
 #define TC_ROCK_YAW_TOLERANCE 12.0
 #define TC_ROCK_SEQUENCE "Throw_02"
 #define TC_ROCK_LAST_FRAME 90.0
@@ -80,6 +82,7 @@ enum struct TCCombatState
 TCCombatState g_TCCombat[TC_MAX_REPLICAS];
 ConVar g_TCCombatRockToggle;
 ConVar g_TCCombatRockForce;
+ConVar g_TCCombatRockForceScale;
 ConVar g_TCCombatFirstRock;
 bool g_TCCombatRockModelReady;
 
@@ -87,8 +90,21 @@ void TC_CombatPrecache()
 {
     g_TCCombatRockToggle = FindConVar("tankrun_rock_enabled");
     g_TCCombatRockForce = FindConVar("z_tank_throw_force");
+    g_TCCombatRockForceScale = FindConVar("tankrun_rock_force_scale");
     g_TCCombatFirstRock = FindConVar("tankrun_firstrock_enabled");
     g_TCCombatRockModelReady = PrecacheModel(TC_ROCK_MODEL, true) > 0;
+}
+
+float TC_CombatEffectiveRockForce()
+{
+    float force = g_TCCombatRockForce == null ? 800.0 : g_TCCombatRockForce.FloatValue;
+    if (!(force >= 300.0 && force <= 1500.0)) force = 800.0;
+    if (g_TCCombatRockForceScale != null)
+    {
+        float scale = g_TCCombatRockForceScale.FloatValue;
+        if (scale > 0.0 && FloatAbs(scale - 1.0) > 0.001) force *= scale;
+    }
+    return force;
 }
 
 void TC_CombatRemoveHeldRock(int slot)
@@ -394,7 +410,15 @@ bool TC_CombatRocksEnabled()
 
 void TC_CombatClaw(int slot, int entity, int target, const float start[3], const float end[3])
 {
+#if defined TR_EMBEDDED_CAPACITY
+    if (TR_BaitRockIsReplicaPunchLocked(slot))
+    {
+        TR_Bait_CancelReplicaPendingOnPunchLock(slot);
+        return;
+    }
+#else
     #pragma unused slot
+#endif
     float distance = GetVectorDistance(start, end);
     if (distance > TC_CLAW_REACH || !TC_CombatClearShot(entity, target, start, end))
     {
@@ -420,6 +444,7 @@ void TC_CombatClaw(int slot, int entity, int target, const float start[3], const
 #endif
     SDKHooks_TakeDamage(target, 0, 0, TC_CLAW_DAMAGE, DMG_CLUB, -1, force, start, false);
 #if defined TR_EMBEDDED_CAPACITY
+    TR_Bait_OnReplicaPlayerHit(slot, target);
     TR_Bait_EndReplicaClawDamage(slot, target, wasAlive);
 #endif
     // Prop attackers do not get the player-Tank animation and punch impulse automatically.
@@ -561,27 +586,47 @@ void TC_CombatThrow(int slot, int entity, int target, const float start[3], cons
     {
         return;
     }
-    float origin[3], velocity[3];
-    float force = g_TCCombatRockForce == null ? 800.0 : g_TCCombatRockForce.FloatValue;
-    if (!(force >= 300.0 && force <= 1500.0)) force = 800.0;
-    MakeVectorFromPoints(start, end, velocity);
-    NormalizeVector(velocity, velocity);
-    for (int axis = 0; axis < 3; axis++) origin[axis] = start[axis] + 48.0 * velocity[axis];
-    if (!TC_CombatClearShot(entity, target, start, origin))
+    float origin[3], attachmentAngles[3], velocity[3];
+    float force = TC_CombatEffectiveRockForce();
+    int attachment = LookupEntityAttachment(entity, "debris");
+    bool usedAttachment = attachment > 0 && GetEntityAttachment(entity, attachment, origin, attachmentAngles)
+        && TC_CombatClearShot(entity, target, origin, end);
+    if (!usedAttachment)
     {
-        return;
+        MakeVectorFromPoints(start, end, velocity);
+        NormalizeVector(velocity, velocity);
+        for (int axis = 0; axis < 3; axis++) origin[axis] = start[axis] + 68.0 * velocity[axis];
+        if (!TC_CombatClearShot(entity, target, start, origin))
+        {
+            return;
+        }
     }
+    MakeVectorFromPoints(origin, end, velocity);
+    float shotDist = NormalizeVector(velocity, velocity);
+    if (shotDist < 1.0) return;
     ScaleVector(velocity, force);
-    velocity[2] += 150.0 + distance * 0.16;
+    velocity[2] += 150.0 + shotDist * 0.16;
+    int reference = EntIndexToEntRef(entity);
+    AcceptEntityInput(entity, "DisableCollision");
+#if defined TR_EMBEDDED_CAPACITY
+    TR_BaitRockBeginReplicaLaunch(slot);
+#endif
     int rock = TC_CombatLaunchRock(origin, velocity);
-    if (rock > 0)
+    if (EntRefToEntIndex(reference) == entity)
+    {
+        AcceptEntityInput(entity, "EnableCollision");
+    }
+    if (rock > 0 && EntRefToEntIndex(reference) == entity && g_TCEntityRefs[slot] == reference)
     {
         g_TCCombat[slot].launchedRockRef = EntIndexToEntRef(rock);
         g_TCCombat[slot].launchedRockAt = GetEngineTime();
 #if defined TR_EMBEDDED_CAPACITY
-        TR_BaitRockReleased(slot, entity, rock);
+        TR_BaitRockReleased(slot, entity, rock, origin);
 #endif
     }
+#if defined TR_EMBEDDED_CAPACITY
+    TR_BaitRockEndReplicaLaunch(slot);
+#endif
 }
 
 float TC_CombatRockCycle(int slot, int entity)
@@ -594,6 +639,8 @@ float TC_CombatRockCycle(int slot, int entity)
 
 void TC_CombatTrackCommittedRock(int slot, int entity, int target)
 {
+    float cycle = TC_CombatRockCycle(slot, entity);
+    if (cycle >= TC_ROCK_STEADY_CYCLE) return;
     if (!TC_IsLivingSurvivor(target)) return;
     float start[3], end[3];
     TC_CombatGetShot(entity, target, start, end);
@@ -602,7 +649,6 @@ void TC_CombatTrackCommittedRock(int slot, int entity, int target)
         && TC_CombatClearShot(entity, target, start, end))
     {
         g_TCCombat[slot].rockAim = end;
-        TC_CombatTurnTowardRockTarget(entity, start, end);
     }
 }
 
@@ -612,6 +658,17 @@ void TC_CombatTickRock(int slot, int entity)
     float cycle = TC_CombatRockCycle(slot, entity);
     if (cycle < 0.0 || cycle + 0.01 < g_TCCombat[slot].lastRockCycle) return;
     g_TCCombat[slot].lastRockCycle = cycle;
+
+    // Smooth per-tick yaw tracking toward 10Hz-validated rockAim; freeze yaw in final release swing (cycle >= 0.72)
+    if (cycle < TC_ROCK_STEADY_CYCLE)
+    {
+        float start[3];
+        GetEntPropVector(entity, Prop_Data, "m_vecAbsOrigin", start);
+        start[2] += 52.0;
+        float maxStep = TC_ROCK_COMMIT_TURN_RATE * GetTickInterval();
+        if (maxStep < 0.5) maxStep = 0.5;
+        TC_CombatTurnTowardRockTarget(entity, start, g_TCCombat[slot].rockAim, maxStep);
+    }
 
     int held = EntRefToEntIndex(g_TCCombat[slot].heldRockRef);
     if (!g_TCCombat[slot].rockPickupShown && cycle >= TC_ROCK_PICKUP_CYCLE)
@@ -649,8 +706,7 @@ void TC_CombatTickRock(int slot, int entity)
     MakeVectorFromPoints(origin, g_TCCombat[slot].rockAim, toAim);
     float distance = NormalizeVector(toAim, toAim);
     float horizontal = SquareRoot(toAim[0] * toAim[0] + toAim[1] * toAim[1]);
-    float force = g_TCCombatRockForce == null ? 800.0 : g_TCCombatRockForce.FloatValue;
-    if (!(force >= 300.0 && force <= 1500.0)) force = 800.0;
+    float force = TC_CombatEffectiveRockForce();
     velocity = bodyForward;
     ScaleVector(velocity, horizontal * force);
     // Correct the small lateral offset from the animated hand, within the visible throw direction.
@@ -673,6 +729,9 @@ void TC_CombatTickRock(int slot, int entity)
     int targetUserid = g_TCCombat[slot].attackTargetUid;
     int reference = EntIndexToEntRef(entity);
     AcceptEntityInput(entity, "DisableCollision");
+#if defined TR_EMBEDDED_CAPACITY
+    TR_BaitRockBeginReplicaLaunch(slot);
+#endif
     int rock = TC_CombatLaunchRock(origin, velocity);
     if (EntRefToEntIndex(reference) == entity)
     {
@@ -685,7 +744,7 @@ void TC_CombatTickRock(int slot, int entity)
         g_TCCombat[slot].launchedRockRef = EntIndexToEntRef(rock);
         g_TCCombat[slot].launchedRockAt = GetEngineTime();
 #if defined TR_EMBEDDED_CAPACITY
-        TR_BaitRockReleased(slot, entity, rock);
+        TR_BaitRockReleased(slot, entity, rock, origin);
 #endif
         float rockOrigin[3];
         GetEntPropVector(rock, Prop_Data, "m_vecAbsOrigin", rockOrigin);
@@ -697,6 +756,9 @@ void TC_CombatTickRock(int slot, int entity)
         TC_CombatLogRock("补位投石未确认：Tank实体 #%d rock=%d 目标userid=%d seq=%d cycle=%.3f",
             entity, -rock, targetUserid, sequence, cycle);
     }
+#if defined TR_EMBEDDED_CAPACITY
+    TR_BaitRockEndReplicaLaunch(slot);
+#endif
 }
 
 bool TC_CombatThink(int slot, int entity, int target, float now)
@@ -748,17 +810,26 @@ bool TC_CombatThink(int slot, int entity, int target, float now)
                 g_TCCombat[slot].applied = true;
                 if (g_TCCombat[slot].attack == TC_ATTACK_CLAW)
                 {
-                    if (TC_IsLivingSurvivor(attackTarget))
-                    {
-                        float start[3], end[3];
-                        TC_CombatGetShot(entity, attackTarget, start, end);
-                        TC_CombatClaw(slot, entity, attackTarget, start, end);
-                    }
 #if defined TR_EMBEDDED_CAPACITY
-                    if (TR_Bait_OnReplicaClawSettled(slot, entity))
+                    if (TR_BaitRockIsReplicaPunchLocked(slot))
                     {
-                        TC_RemoveReplica(slot);
-                        return true;
+                        TR_Bait_CancelReplicaPendingOnPunchLock(slot);
+                    }
+                    else
+                    {
+#endif
+                        if (TC_IsLivingSurvivor(attackTarget))
+                        {
+                            float start[3], end[3];
+                            TC_CombatGetShot(entity, attackTarget, start, end);
+                            TC_CombatClaw(slot, entity, attackTarget, start, end);
+                        }
+#if defined TR_EMBEDDED_CAPACITY
+                        if (TR_Bait_OnReplicaClawSettled(slot, entity))
+                        {
+                            TC_RemoveReplica(slot);
+                            return true;
+                        }
                     }
 #endif
                 }
@@ -795,6 +866,12 @@ bool TC_CombatThink(int slot, int entity, int target, float now)
     TC_CombatGetShot(entity, target, start, end);
     float distance = GetVectorDistance(start, end);
     bool claw = now >= g_TCCombat[slot].nextClaw && distance <= TC_CLAW_REACH;
+#if defined TR_EMBEDDED_CAPACITY
+    if (claw && TR_BaitRockIsReplicaPunchLocked(slot))
+    {
+        claw = false;
+    }
+#endif
     bool firstRock = managed && g_TCCombat[slot].firstRockPending && g_TCCombatFirstRock != null && g_TCCombatFirstRock.BoolValue;
     float minRockRange = firstRock ? TC_ROCK_FIRST_MIN_RANGE : TC_ROCK_MIN_RANGE;
     bool rock = now >= g_TCCombat[slot].nextRock && distance >= minRockRange

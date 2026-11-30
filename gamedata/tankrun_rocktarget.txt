@@ -16,6 +16,15 @@
                 "windows"  "\x55\x8B\xEC\x83\xEC\x3C\xA1\x2A\x2A\x2A\x2A\x83\x78\x30\x00\x57\x8B\xF9\x89\x7D\xFC\x0F\x84\x2A\x2A\x2A\x2A\x8B\x0D\x2A\x2A\x2A\x2A\x56\xE8\x2A\x2A\x2A\x2A\x84\xC0\x75\x34"
             }
 
+            "TankRun::TankAttack::OnContact"
+            {
+                "library"  "server"
+                // Verified unique (1/1) at VA 0x10473c70 (file offset 0x00473070).
+                // __thiscall EventDesiredResult<Tank> TankAttack::OnContact(TankAttack* this, EventDesiredResult* sret, Tank* me, CBaseEntity* other, CGameTrace* trace)
+                // Optional read-only DHooks Post detour: observes immediate physical-contact target switch at [TankAttack + 0x34] (+0xc5: 89 4B 34).
+                "windows"  "\x55\x8B\xEC\x53\x57\x8B\x7D\x10\x8B\xD9\x85\xFF\x0F\x84\xB7\x00\x00\x00\x8B\x07\x8B\x90\x68\x01\x00\x00\x8B\xCF\xFF\xD2\x84\xC0"
+            }
+
             "TankRun::TankBehavior::Update"
             {
                 "library"  "server"

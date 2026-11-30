@@ -1083,14 +1083,15 @@ bool TR_FastSlotReclaimActive()
     return mode >= 2 || (mode == 1 && TR_IsTankRunMode());
 }
 
-int TR_CountDyingAiTankSlots()
+int TR_CountDyingAiTankSlots(bool excludeDeferredKick = false)
 {
     int count = 0;
     for (int i = 1; i <= MaxClients; i++)
     {
         if (IsClientInGame(i) && IsFakeClient(i) && !IsPlayerAlive(i)
             && GetClientTeam(i) == 3 && GetEntProp(i, Prop_Send, "m_zombieClass") == 8
-            && !IsClientInKickQueue(i))
+            && !IsClientInKickQueue(i)
+            && (!excludeDeferredKick || !TR_BaitRockHasDeferredKick(GetClientUserId(i))))
         {
             count++;
         }
@@ -1109,7 +1110,7 @@ int TR_ReclaimDyingAiTankSlots()
     {
         if (IsClientInGame(i) && IsFakeClient(i) && !IsPlayerAlive(i)
             && GetClientTeam(i) == 3 && GetEntProp(i, Prop_Send, "m_zombieClass") == 8
-            && !IsClientInKickQueue(i))
+            && !IsClientInKickQueue(i) && !TR_BaitRockHasDeferredKick(GetClientUserId(i)))
         {
             KickClient(i, "Tank Run: releasing a dying AI Tank slot");
             reclaimed++;
@@ -1120,6 +1121,10 @@ int TR_ReclaimDyingAiTankSlots()
 
 public void TR_KickRetiredTankFrame(any userid)
 {
+    if (g_bMapEnding || TR_BaitRockHasDeferredKick(userid))
+    {
+        return;
+    }
     int client = GetClientOfUserId(userid);
     if (client > 0 && IsClientInGame(client) && IsFakeClient(client) && !IsPlayerAlive(client)
         && GetClientTeam(client) == 3 && GetEntProp(client, Prop_Send, "m_zombieClass") == 8
@@ -1144,7 +1149,7 @@ bool TR_KillTank(int client, const char[] source, bool releaseSlot = false)
     }
     bool retired = GetClientOfUserId(userid) != client || !IsClientInGame(client) || !IsPlayerAlive(client);
     if (retired && releaseSlot && GetClientOfUserId(userid) == client && IsClientInGame(client)
-        && IsFakeClient(client) && !IsClientInKickQueue(client))
+        && IsFakeClient(client) && !IsClientInKickQueue(client) && !TR_BaitRockHasDeferredKick(userid))
     {
         RequestFrame(TR_KickRetiredTankFrame, userid);
     }
@@ -1153,7 +1158,7 @@ bool TR_KillTank(int client, const char[] source, bool releaseSlot = false)
 
 public void TR_ReleaseDeadTankSlot(any userid)
 {
-    if (!TR_FeatureEnabled() || g_bRoundEnded) return;
+    if (!TR_FeatureEnabled() || g_bRoundEnded || TR_BaitRockHasDeferredKick(userid)) return;
     if (!TR_FastSlotReclaimActive())
     {
         if (!TR_ManagedCapacityActive() || !g_bSessionReady || TC_ManagedMode()
@@ -1184,7 +1189,7 @@ int TR_KillAllTanks(const char[] source)
 public Action TR_OnTakeDamage(int victim, int &attacker, int &inflictor, float &damage,
     int &damagetype, int &weapon, float damageForce[3], float damagePosition[3], int damagecustom)
 {
-    TR_BaitRockOnTakeDamage(victim, inflictor);
+    TR_BaitRockOnTakeDamagePre(victim, inflictor, weapon);
     if (!TR_FeatureEnabled() || damage <= 0.0)
     {
         return Plugin_Continue;
@@ -1225,6 +1230,14 @@ public Action TR_OnTakeDamage(int victim, int &attacker, int &inflictor, float &
 
     if (attacker >= 1 && attacker <= MaxClients && TR_IsAiTank(attacker))
     {
+        if (TR_IsSurvivor(victim) && TR_BaitRockIsPunchLocked(attacker)
+            && TR_IsStrictTankClawDamage(attacker, inflictor, weapon, damagetype))
+        {
+            TR_BaitRockNotePunchBlocked(attacker, "OnTakeDamage");
+            TR_Bait_CancelPendingOnPunchLock(attacker);
+            damage = 0.0;
+            return Plugin_Handled;
+        }
         if (TR_IsSurvivor(victim) && TR_FirstRockClawGuard(attacker, GetGameTime(), true)
             && (TR_IsClawDamageEntity(weapon) || TR_IsClawDamageEntity(inflictor)))
         {
@@ -1268,8 +1281,8 @@ public Action TR_OnTakeDamage(int victim, int &attacker, int &inflictor, float &
 public void TR_OnTakeDamagePost(int victim, int attacker, int inflictor, float damage,
     int damagetype, int weapon, const float damageForce[3], const float damagePosition[3])
 {
-    #pragma unused attacker, damage, damagetype, weapon, damageForce, damagePosition
-    TR_BaitRockOnTakeDamage(victim, inflictor);
+    #pragma unused attacker, damage, damagetype, damageForce, damagePosition
+    TR_BaitRockOnTakeDamagePost(victim, inflictor, weapon);
 }
 
 // ---------------------------------------------------------------- 自动生成
@@ -1340,7 +1353,7 @@ int TR_ReservedTankSlots()
 int TR_NativeTankLimit(int nativeTanks)
 {
     // Occupied slots include connecting clients and dead bots until their disconnect is processed.
-    int dyingReclaimable = TR_FastSlotReclaimActive() ? TR_CountDyingAiTankSlots() : 0;
+    int dyingReclaimable = TR_FastSlotReclaimActive() ? TR_CountDyingAiTankSlots(true) : 0;
     int physical = nativeTanks + MaxClients - GetClientCount(false) + dyingReclaimable - TR_ReservedTankSlots();
     if (physical <= 0) return 0;
     int configured = g_cvAutoLimit.IntValue;
@@ -1581,14 +1594,19 @@ void TR_ProcessTankReplacement()
     TR_ReclaimDyingAiTankSlots();
     float elapsed = now - g_fReplacementStarted;
     float timeout = TR_FastSlotReclaimActive() ? 2.0 : 6.5;
+    if (!TC_ManagedMode() && TR_BaitRockHasAnyDeferredKickSlot() && timeout < 5.5)
+    {
+        timeout = 5.5;
+    }
     if (elapsed >= timeout)
     {
         g_bFrontReplacement = false;
         TR_Log("前线补位超时：旧 userid=%d，槽位 %d/%d（限时 %.1f 秒）", g_iReplacementUserId, GetClientCount(false), MaxClients, timeout);
         return;
     }
-    if (GetClientCount(false) >= MaxClients - TR_ReservedTankSlots() && g_iReplacementUserId != 0
-        && GetClientOfUserId(g_iReplacementUserId) != 0) return;
+    if (GetClientCount(false) >= MaxClients - TR_ReservedTankSlots()
+        && ((g_iReplacementUserId != 0 && GetClientOfUserId(g_iReplacementUserId) != 0)
+            || (!TC_ManagedMode() && TR_BaitRockHasAnyDeferredKickSlot()))) return;
     if (TR_FrontTankCount() >= TR_FrontEffectiveLimit())
     {
         g_bFrontReplacement = false;
@@ -1645,6 +1663,17 @@ void TR_AutoSpawnThink()
     }
     if (count < limit)
     {
+        if (GetClientCount(false) >= MaxClients - TR_ReservedTankSlots() && !TC_ManagedMode())
+        {
+            TR_ReclaimDyingAiTankSlots();
+            if (GetClientCount(false) >= MaxClients - TR_ReservedTankSlots() && TR_BaitRockHasAnyDeferredKickSlot())
+            {
+                g_fAutoSpawnNext = now + 0.15;
+                TR_LogEvent("前线生成短暂挂起：等待骗饼处死死亡 Tank 原石落地释放槽位（在场=%d/%d 槽位=%d/%d）",
+                    count, limit, GetClientCount(false), MaxClients);
+                return;
+            }
+        }
         int tank = TR_SpawnFrontAt(pos, ang, 0, message, sizeof(message));
         TR_Log("前线生成：%s；%s", site, message);
         if (tank > 0 && g_cvAutoDouble.BoolValue && TR_FrontTankCount() < TR_FrontEffectiveLimit()
