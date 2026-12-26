@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Tank Run v2.6.0 · 一号菜单 · 开局与控场</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:var(--background,#f9f9f8);color:var(--foreground,#202122);font:15px/1.55 var(--font-sans,"Segoe UI"),"Microsoft YaHei",sans-serif}
+h1,h2,p,h3{margin:0}button,input,summary{font:inherit;color:inherit}button,summary{cursor:pointer}button{background:none;border:0;padding:5px 8px;border-radius:5px}button:hover,summary:hover{background:var(--accent,#e8eaec);color:var(--accent-foreground,#17191a)}
+:focus-visible{outline:3px solid var(--ring,#286cd6);outline-offset:2px}
+header,.bar,.name,.crumbs,.foot,.key,.row,.ops,.tip h3{display:flex;align-items:center}
+header,.foot,.bar{justify-content:space-between;gap:8px;flex-wrap:wrap}
+.name{gap:9px;flex-wrap:wrap}h1{font-size:19px;font-weight:750}.mark{width:24px;height:17px;transform:skew(-22deg);background:repeating-linear-gradient(90deg,#e99212 0 5px,transparent 5px 9px);margin-left:4px}
+.badge{font-size:13px;font-weight:700;background:#ffedcd;color:#804700;border-radius:4px;padding:2px 7px}
+header button,.foot,summary,.index{font-size:14px}
+#reset svg{vertical-align:-3px;margin-right:5px}
+
+
+.stage{isolation:isolate;position:relative;overflow:hidden;background:#563e2b;color:#fff;padding:clamp(16px,2.5vw,32px);border-radius:var(--radius,10px);display:grid;grid-template-columns:minmax(306px,49%) 1fr;gap:clamp(16px,3vw,44px);align-items:end}
+#scene{position:absolute;inset:0;width:100%;height:100%;z-index:-2}
+.stage:after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,#1013177d,transparent 75%),linear-gradient(transparent 52%,#100f0dbb 82%,#0e0e0df7)}
+.panel{background:linear-gradient(115deg,#141618f7,#15171ae6 62%,#171819d9);border-radius:var(--radius,8px);box-shadow:0 10px 26px #0004,inset 0 1px #ffffff24;align-self:start;padding:16px 18px;min-width:0}
+.stage button{color:#fff}.stage button:hover,.stage button:focus-visible{background:#ffffff1f;color:white}
+.stage :focus-visible{outline:2px solid #ffd06a;outline-offset:0}
+.bar{font-size:14px;color:#ffd06b;font-weight:600;line-height:1.4}
+.bar h2{font-size:22px;color:#fff;letter-spacing:.05em}.bar h2:before{content:"";display:inline-block;width:4px;height:.88em;vertical-align:-1px;background:#ffc049;margin-right:10px;transform:skew(-12deg)}
+#summary{font-size:14px;margin:7px 0;color:#dededa;white-space:pre-line}#summary:empty{display:none}
+#rows{margin-top:11px;padding:6px 0;border-block:1px solid #ffffff30}
+.row{width:100%;gap:11px;padding:7px 5px 7px 2px;min-height:41px;font-size:16px;font-weight:550;text-align:left;line-height:1.4;overflow-wrap:anywhere}
+.row span{flex:1}.row em{font-style:normal;font-size:14px;color:#ffdb90;text-align:right;max-width:48%}.row i{width:8px;height:8px;border-top:2px solid #ffffff95;border-right:2px solid #ffffff95;transform:rotate(45deg);margin-right:5px}
+.key{justify-content:center;flex-shrink:0;width:25px;height:26px;background:#f8b34315;border:1px solid #efae404f;color:#ffc457;border-radius:4px;font:700 18px/1 var(--font-mono,Consolas),monospace}
+.row:hover .key,.row:focus-visible .key{background:#ffc152;color:#1a1a18}
+.ops{margin-top:10px;gap:7px;flex-wrap:wrap}.ops button{display:flex;gap:6px;align-items:center;padding:5px 2px;font-size:14px;color:#e2e1dd}.ops button:last-child{margin-left:auto}.ops .key{height:22px;width:22px;font-size:15px}
+.tip{padding-bottom:6px;text-shadow:0 1px 4px black;min-width:0;overflow-wrap:anywhere}.tip h3{gap:8px;font-size:15px;color:#ffd17c;margin-bottom:5px}.tip h3:before{content:"";width:20px;height:2px;background:currentColor}
+.tip p{white-space:pre-line}.tip small{font-size:13px;display:block;color:#dfdcd5;margin-top:8px}#message{color:#ffda90;font-size:14px;font-weight:650}
+.stage:has(#entry) .tip,.stage:has(.row:nth-child(7)) .tip{background:#100f0cb5;border-radius:var(--radius,8px);padding:16px}
+.muted,.muted .key,.muted em{color:#bbb!important}.muted .key{border-color:#ffffff38;background:none}
+#message:not(:empty){padding:7px 0}#name:focus-visible{outline:0}.row strong{font-weight:500}
+@media(max-width:575px){.stage:has(#entry) .tip,.stage:has(.row:nth-child(7)) .tip{background:none;padding:0}}
+#entry{margin:12px 0}#entry input{width:100%;padding:7px 10px;background:#101215;border:1px solid #ffffff80;border-radius:4px;margin:7px 0}#entry button,button.resume{border:1px solid #ffc255;color:#ffcf7b;margin-right:8px}.error{color:#ffcdab}
+.crumbs{gap:3px;flex-wrap:wrap}.crumbs button{padding:3px 4px}.crumbs span{font-weight:650;margin-left:5px}
+.foot{margin:8px 0}.note,.index small{color:var(--muted-foreground,#595d64);font-size:13px}
+@media(max-width:700px){.stage{grid-template-columns:minmax(278px,51%) 1fr}.panel{padding:16px}.tip{font-size:14px}.row{font-size:15px;gap:8px}}
+@media(max-width:575px){
+.stage{grid-template-columns:100%;gap:14px;padding-top:74px}.stage:after{background:linear-gradient(transparent 35%,#110f0dee 80%)}
+#scene{height:390px;transform:translateY(-68px)}.tip{padding:0}
+
+.name{gap:6px;flex:1}h1{font-size:17px}.badge{font-size:12px}.bar h2{font-size:20px}.ops{gap:4px}
+}
+@media(prefers-color-scheme:dark){body{background:var(--background,#17181b);color:var(--foreground,#eeeeef)}.note,.index small{color:var(--muted-foreground,#bcbec3)}}
+.command{font-size:14px;margin:8px 0 11px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+ .command b{font:700 16px var(--font-mono,Consolas),monospace;border-bottom:3px solid #e99212;padding:1px 0}
+ .tip{background:linear-gradient(100deg,#0d0e10ad,#0d0e1059);border-radius:var(--radius,8px);padding:16px}
+ .panel{overflow-wrap:anywhere}
+ .tip p{line-height:1.55}
+ #message{font-size:14px}
+ .index h3{font-weight:700}
+ .foot{gap:3px}
+ @media(max-width:575px){.tip{background:none;padding:0}.command{font-size:13px}.note{font-size:12px}}
+ body{max-width:1080px;margin:auto;padding:clamp(12px,2.5vw,28px);font-family:"Microsoft YaHei","PingFang SC",sans-serif}
+:root{--accentColor:#e99212;--lit:#ffd178}
+header{border-bottom:1px solid #85858548;padding-bottom:12px}
+.mark{background:repeating-linear-gradient(90deg,#e99212 0 5px,transparent 5px 9px)}
+.command{margin:14px 0 16px;gap:12px;font-size:16px;font-weight:650}
+.command b{font-size:20px}.command span{font-weight:400;font-size:14px}
+#reset{border:1px solid #8886;display:flex;align-items:center;gap:5px;padding:6px 10px}
+#reset svg{margin:0}
+.stage{padding:clamp(18px,3vw,32px);gap:clamp(14px,3vw,34px);grid-template-columns:minmax(310px,47%) minmax(0,1fr)}
+.panel{border-top:3px solid #e99212;padding:18px 22px}
+.tip{background:linear-gradient(105deg,#0d0e10ee,#0d0e10b5);font-size:16px;padding:17px 20px;border:1px solid #ffffff24}
+.tip h3{font-size:16px;margin-bottom:9px}.tip p{line-height:1.75}.tip small{color:#efece9;border-top:1px solid #ffffff30;padding-top:9px;font-size:14px}
+#message{font-size:16px;line-height:1.55}
+.row{font-size:17px;min-height:45px}
+#summary{font-size:15px}
+#entry input{color:white;font-size:16px}
+.foot{margin:14px 0 0}.crumbs{font-size:15px;overflow-wrap:anywhere}
+.foot .note{font-size:14px}
+.crumbs button{border-bottom:1px solid #85858570}
+.foot strong{font-weight:650}
+@media(max-width:760px){.panel{padding:13px}.stage{grid-template-columns:minmax(265px,49%) 1fr;gap:12px;padding:14px}.tip{font-size:14px;padding:12px}.row{font-size:15px}.tip small,#summary{font-size:13px}}
+@media(max-width:575px){
+.stage{grid-template-columns:100%;padding:74px 12px 14px}.tip{background:#101113c9;padding:12px}
+header{gap:8px}.name{flex:auto}.command{gap:8px;margin:10px 0;font-size:14px}.command span{font-size:12px}.command b{font-size:17px}
+#reset{padding:4px 7px;font-size:13px}.badge{font-size:11px}.row{min-height:42px}
+.foot .note{font-size:13px}.foot{display:block}.crumbs{margin-bottom:6px}
+}
+@media(max-width:420px){.name{width:100%;flex:1}.badge{display:none}h1{font-size:15px}.mark{width:17px}}
+
+</style>
+<body>
+<header><div class="name"><span class="mark"></span><h1>Tank Run · 一号菜单</h1><span class="badge">v2.6.0 · 入门图解</span></div>
+<button id="reset"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 3v5h5M3 8a7 7 0 1 1 1 7"/></svg>重置示例</button></header>
+<div class="command"><b>!tank1</b> 开局与控场 <span>也可用 !tank 或 !tankmenu</span></div>
+<main class="stage">
+<svg id="scene" aria-hidden="true" viewBox="0 0 1000 500" preserveAspectRatio="xMaxYMid slice" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#514b4e"/><stop offset=".28" stop-color="#d57947"/><stop offset=".54" stop-color="#ffd483"/><stop offset="1" stop-color="#633527"/></linearGradient>
+<radialGradient id="glow"><stop stop-color="#ffeb9d"/><stop offset="1" stop-color="#ff9632" stop-opacity="0"/></radialGradient>
+<linearGradient id="tarmac" x2="0" y2="1"><stop stop-color="#965d3c"/><stop offset=".55" stop-color="#342d2a"/><stop offset="1" stop-color="#242021"/></linearGradient>
+<g id="pole" fill="#212025" stroke="#212025"><path d="M-4 0l2-197h4L5 0zM-27-183h54v5h-54zM-22-163h44v4h-44z"/><path d="M-19-191v8m37-8v8m-32 13v9m29-9v9M-20-178l20 16 20-16" fill="none" stroke-width="2.5"/></g>
+<g id="ruin"><path d="M0 0v-50h8v-7h11v7h8v16h7v-57h7v-6h3v-13h2v13h7v6h10v44h10v-19h10v-6h14v5h4v35h7v-59h9v-5h6v-6h1v6h7v5h4v61h6v-42h6v-7h11v7h5v72"/><path d="M43-81v42m9-45v30m63-29v35m10-33v43M80-57v20m8-23v29" stroke="#f8b564" opacity=".33" stroke-dasharray="3 6" stroke-width="3"/></g>
+<filter id="grain"><feTurbulence baseFrequency=".68" numOctaves="3" stitchTiles="stitch"/></filter>
+</defs>
+<path fill="url(#sky)" d="M0 0h1000v500H0z"/>
+<circle cx="754" cy="164" r="216" fill="url(#glow)"/><circle cx="754" cy="164" r="58" fill="#ffe9a2"/>
+<g fill="#382a31" opacity=".32"><path d="M0 0h1000v20l-83 8-49 22-93-4-25-13-73 12-46 21-48-4-20 17-80 6 160 8-82 11-90-3-99 23H0zM1000 56l-50 6-31 16-43 4-38 14-63 5 65 4-16 6-97 4 123 4 150-32z"/><path d="M372 142l158-20 113 18 101 6-129 1-19 9zM791 169l43-9 36 3 130-21v16l-99 13z"/></g>
+<path d="M520 186l98-11 96 5 79-4-53 7 35 2-96 5zM849 133l134-20-43 14z" fill="#ffcf82" opacity=".67"/>
+<path d="M0 208l462 27 84-35 93 22 57-19 99 34 60-31 42 12 103-41v152H0z" fill="#97543c" opacity=".57"/>
+<g fill="#914c33"><use href="#ruin" transform="translate(548 265) scale(.85)"/><use href="#ruin" transform="translate(700 270) scale(.65)"/><use href="#ruin" transform="translate(820 268) scale(1.15)"/></g>
+<g fill="#563632"><use href="#ruin" transform="translate(496 276) scale(1.1 .6)"/><use href="#ruin" transform="translate(775 282) scale(1.4 .7)"/><path d="M565 261v-96h4v94zm-9-96h22l-8-6v-33h2v32l11 6v4h-27z"/></g>
+<path fill="url(#tarmac)" d="M0 266h1000v234H0z"/>
+<path d="M0 237l506 7 127 19 44 6L0 421zM1000 225l-127 23-81 12-74 8 282 144z" fill="#312626"/>
+<path d="M688 269L220 500h-49zM713 269l254 231h-24zM702 274l-5 10h-3zM691 293l-16 29h-6l18-29zM658 350l-64 119h-29l83-119z" fill="#e4b273" opacity=".73"/>
+<path d="M474 253l169 12v4l-169-7zM758 267l242-20v10l-242 13z" fill="#211f23"/>
+<g stroke="#211f23" stroke-width="5"><path d="M961 253v54m-70-49v28m-63-22v14m-31-14v11M546 259v30m53-22v12"/></g>
+<use href="#pole" transform="translate(495 302) scale(1.4)"/><use href="#pole" transform="translate(605 280) scale(.63)"/><use href="#pole" transform="translate(652 272) scale(.36)"/><use href="#pole" transform="translate(673 270) scale(.23)"/>
+<g stroke="#201d20" fill="none"><path d="M-10 20Q272 194 463 50Q530 163 593 165Q624 196 645 207L669 229M-10 40Q283 220 469 76Q530 179 596 175Q623 202 647 211L670 232M517 50Q574 161 616 165Q642 206 658 207L677 229M522 76Q584 176 614 174Q625 213 657 211"/></g>
+<g transform="translate(914 150) rotate(7)" fill="#1c1c20"><path d="M-5 0h10v160H-5z"/><rect x="-54" y="-38" width="108" height="76" rx="5"/><rect x="-49" y="-33" width="98" height="66" rx="4" fill="none" stroke="#ca9a67" stroke-width="2"/><path fill="#daaa74" d="M-34-6h43L-3-18l9-7L34 0 6 25l-9-7L9 6h-43z"/><path d="M-48 12l42-9-17 7 32-4-38 9z"/></g>
+<path fill="#1a191b" fill-rule="evenodd" d="M770 280l6-4 6-15 26-1 14 13 22 5 3 14-9 2a9 9 0 0 1-18 0l-30-2a8 8 0 0 1-16-2l-5-2zm12-6 4-10h10v10zm18 0v-10h6l10 10zM998 325l-48-33 32 13-22-23 21 15-33-53 39 43-5-27 18 31v87l-145-79 53 7-28-19 29 12-8-28 19 26 1-38 12 30 2-17 17 34z"/>
+<path d="M618 96q11 1 14 7 4-9 15-10-10 4-15 15-6-8-14-12M663 74q7-1 10 3 5-8 14-7-10 3-13 11zM659 119q6 0 8 4 3-6 11-6-8 3-11 9z" fill="#342426"/>
+<path filter="url(#grain)" opacity=".13" d="M0 0h1000v500H0z"/>
+</svg>
+
+<section class="panel" aria-label="菜单操作示意">
+<div class="bar"><h2 tabindex="-1" id="name"></h2><span id="page"></span></div>
+<p id="summary"></p><div id="rows"></div><div id="ops" class="ops"></div>
+</section>
+<aside class="tip" aria-label="操作提示"><h3 id="caption"></h3>
+<p id="help"></p><p id="message" role="status"></p>
+<small>操作示意 · 示例值 · 非游戏截图<br>仅供离线练习，不会修改游戏或存档。</small>
+</aside>
+</main>
+<div class="foot"><div class="crumbs" aria-label="练习路径"></div><span class="note">点击或按数字键选择　<strong>8</strong> 上页或返回　<strong>9</strong> 下页　<strong>0</strong> 退出</span></div>
+<noscript>请在浏览器中启用 JavaScript 以练习菜单操作。</noscript>
+<script>
+
+'use strict';
+const $=s=>document.querySelector(s);
+function put(host,tag,label,cls=''){
+ const el=document.createElement(tag); el.className=cls;el.textContent=label;host.append(el);return el
+}
+function btn(host,label,fn,cls=''){
+ const el=put(host,'button',label,cls);el.type='button';el.onclick=fn;return el
+}
+const menus={},defaults={};
+function menu(id,title,help,items,summary='',size=7,headers=[]){menus[id]={title,help,items,summary,size,headers}}
+const link=(label,to,old='',detail='',value='')=>({label,to,old,detail,value});
+const act=(label,run,detail='',value='')=>({label,run,detail,value});
+const val=x=>typeof x==='function'?x():x;
+let route,editor,msg,keys,stored;
+const current=()=>route.at(-1);
+const show=(text='',pos)=>{msg=text;draw(pos)};
+function openMenu(id,page=0,start=false){
+ if(start)route=[];
+ route.push({id,page});editor=null;show()
+}
+function back(){editor=null;route.pop();show('',current()?.focus)}
+function jump(path){editor=null;route=path.map(v=>({...v}));show()}
+function quit(){editor=null;route=[];show('已退出模拟菜单。可重新练习本组。')}
+function keyButton(host,n,label,run,cls=''){
+ const b=btn(host,'',run,cls);put(b,'b',n,'key');put(b,'span',label);
+ b.setAttribute('aria-keyshortcuts',String(n));keys[n]=b;return b
+}
+function describe(item){
+ $('#caption').textContent=item?.detail?'操作说明':!current()?'离线练习':current().id==='home'?homeCaption:'操作提示';
+ $('#help').textContent=val(item?.detail)||val(menus[current()?.id]?.help)||'重置可还原全部示例值。'
+}
+function draw(pos){
+ 
+ const here=current(),m=menus[here?.id],list=$('#rows'),ops=$('#ops'),path=$('.crumbs');
+ keys={};[list,ops,path].forEach(x=>x.replaceChildren());
+
+ if(m&&!editor)here.page=Math.min(here.page,Math.ceil(val(m.items).length/m.size)-1);route.forEach(({id,page},i)=>{
+  if(i)put(path,'span','›');
+  const label=val(menus[id].title)+(page?' · '+(page+1):'');
+  if(i===route.length-1)put(path,'span',label);else btn(path,label,()=>jump(route.slice(0,i+1)))
+ });
+ $('#name').textContent=val(m?.title)||'菜单已关闭';
+ $('#message').textContent=msg;$('#summary').textContent=val(m?.summary)||'';$('#page').textContent='';
+ describe();
+ if(!m){btn(list,'重新练习一号菜单',start,'resume');put(path,'span','已退出')}
+ else if(editor){renderInput(list)}
+ else{
+  const items=val(m.items),pages=Math.ceil(items.length/m.size);const page=here.page=Math.min(here.page,pages-1);
+  $('#page').textContent=[m.headers[page],pages>1?(page+1)+' / '+pages:''].filter(Boolean).join(' · ');
+  items.slice(page*m.size,(page+1)*m.size).forEach((item,i)=>{
+   const n=i+1;
+   if(item.off){const r=put(list,'div','','row muted');put(r,'b',n,'key');put(r,'span',val(item.label));put(r,'em',val(item.value));return}
+   const b=keyButton(list,n,val(item.label),()=>{
+    here.focus=n;
+    item.select?.();if(item.to)openMenu(item.to);else item.run(n)
+   },'row');
+   if(item.value)put(b,'em',val(item.value));
+   if(item.to&&!item.value)put(b,'i','');
+   b.onfocus=()=>{if(!msg)describe(item)};b.onmouseenter=()=>{if(current()?.id!=='home'&&!msg)describe(item)};
+   b.onmouseleave=()=>{describe(document.activeElement===b?item:null)};
+  });
+  if(page)keyButton(ops,8,'上页',()=>{here.page--;show()});
+  else if(route.length>1)keyButton(ops,8,'返回',back);
+  if(page+1<pages)keyButton(ops,9,'下页',()=>{here.page++;show()});
+  keyButton(ops,0,'退出',quit)
+ }
+ if(editor)$('#chat').focus();
+ else if(pos&&keys[pos])keys[pos].focus({preventScroll:true});
+ else if(pos!==false)$('#name').focus({preventScroll:true})
+}
+document.addEventListener('keydown',e=>{
+ 
+ if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
+ if(editor){if(e.key==='Escape')cancelInput();return}
+ 
+ const buttons=[...document.querySelectorAll('.panel button')];
+ if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+  e.preventDefault();const i=buttons.indexOf(document.activeElement);
+  buttons[i<0?(e.key==='ArrowUp'?buttons.length-1:0):(i+(e.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus()
+ }else if(keys[e.key]&&!e.repeat){e.preventDefault();keys[e.key].click()}
+});
+function askInput(label,hint,initial,validate,accept){
+ editor={label,hint,initial,validate,accept};show();
+ const active=editor;setTimeout(()=>{if(editor===active){editor=null;show('输入已超过 30 秒，保留原值。',current().focus)}},30000)
+}
+function cancelInput(){editor=null;show('已取消，保留原值。',current().focus)}
+function renderInput(host){
+ const {label,hint,initial,validate,accept}=editor;
+ const box=put(host,'div','');box.id='entry';
+ put(box,'label',label).htmlFor='chat';
+ const field=put(box,'input','');field.id='chat';field.value=initial;field.autocomplete='off';field.setAttribute('aria-describedby','hint warning');
+ field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)submit()};
+ put(box,'p',hint).id='hint';
+ const warning=put(box,'p','','error');warning.id='warning';warning.setAttribute('role','alert');
+ function submit(){
+  const v=field.value.trim();
+  if(v.toLowerCase()==='cancel'||v==='取消')return cancelInput();
+  const error=bytes(field.value)>127?'输入过长，已取消。':validate(v);
+  if(error){editor=null;show(error,current().focus);return}
+  editor=null;accept(v)
+ }
+ btn(box,'提交示例',submit);btn(box,'取消',cancelInput);
+ $('#help').textContent='游戏中请在 30 秒内用聊天输入。发送 cancel 或「取消」中止。练习时可按 Esc 取消。';
+ field.select()
+}
+
+const pages={"param0":["自动生成 AI Tank",5,[["Flip","切换开关",""],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param1":["自动生成间隔(秒)",5,[["Step","减少 0.5","-1"],["Step","增加 0.5","1"],["Step","减少 5","-10"],["Step","增加 5","10"],["Input","聊天输入",""],["Quick","常用值 2","0"],["Quick","常用值 5","1"],["Quick","常用值 20","2"],["Quick","常用值 60","3"],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param5":["单刷或双刷",5,[["Flip","切换开关",""],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param6":["每批请求数(只)",5,[["Step","减少 1","-1"],["Step","增加 1","1"],["Step","减少 10","-10"],["Step","增加 10","10"],["Input","聊天输入",""],["Quick","常用值 1","0"],["Quick","常用值 2","1"],["Quick","常用值 8","2"],["Quick","常用值 64","3"],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param64":["Tank Run 刷点规则",5,[["Quick","跟随难度","0"],["Quick","全队遮挡","1"],["Quick","前线","2"],["Input","聊天输入",""],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param67":["选位尝试次数",5,[["Step","减少 1","-1"],["Step","增加 1","1"],["Step","减少 10","-10"],["Step","增加 10","10"],["Input","聊天输入",""],["Quick","常用值 3","0"],["Quick","常用值 6","1"],["Quick","常用值 10","2"],["Quick","常用值 15","3"],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param70":["挂机倒计时阈值(秒,0=关)",5,[["Step","减少 10","-1"],["Step","增加 10","1"],["Step","减少 100","-10"],["Step","增加 100","10"],["Input","聊天输入",""],["Quick","常用值 0","0"],["Quick","常用值 60","1"],["Quick","常用值 120","2"],["Quick","常用值 180","3"],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param71":["跳过开场过场动画",5,[["Flip","切换 0 / 1",""],["All","设为 所有合作",""],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param72":["团灭快进重开",5,[["Flip","切换 0 / 1",""],["All","设为 所有合作",""],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param73":["团灭重开等待(秒)",5,[["Step","减少 0.25","-1"],["Step","增加 0.25","1"],["Step","减少 2.5","-10"],["Step","增加 2.5","10"],["Input","聊天输入",""],["Quick","常用值 1","0"],["Quick","常用值 1.5","1"],["Quick","常用值 2.5","2"],["Quick","常用值 7","3"],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param74":["取消生还者友伤",5,[["Flip","切换开关",""],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"param75":["取消水中减速",5,[["Flip","切换开关",""],["Default","恢复默认值",""],["Original","恢复初始值",""],["Note","查看说明",""]]],"home":["开局与控场",7,[["Go","开局与生成","spawn"],["Go","在场 Tank","live"],["Go","生成位置与距离","place"],["Go","导演与对局","rules"],["Go","控场预设与保存","save"],["Go","状态与调试","info"]]],"place":["生成位置与距离",6,[["Go","Tank Run 刷点规则","param64"],["Go","最小生成距离","param65"],["Go","最大生成距离","param66"],["Go","选位尝试次数","param67"],["Go","失败回退原生选位","param68"],["Refresh","刷新实际值",""]]],"rules":["导演与对局",5,[["Go","挂机倒计时阈值(秒,0=关)","param70"],["Go","跳过开场过场动画","param71"],["Go","团灭快进重开","param72"],["Go","团灭重开等待(秒)","param73"],["Go","取消生还者友伤","param74"],["Go","取消水中减速","param75"],["Go","原生 Z 生成范围","param80"],["Go","生成安全距离","param81"],["Go","终局生成安全距离","param82"],["Go","允许导航避让","param83"],["Go","允许导航攀爬","param84"],["Go","卡死自杀安全阀","param85"],["Go","卡死换目标延迟(秒)","param86"],["Go","卡死自杀阈值(秒)","param87"],["Go","不可见自杀容忍(秒)","param88"],["Script","刷新脚本实际值",""],["Refresh","刷新实际值",""]]],"spawn":["开局与生成",5,[["Toggle","自动生成","auto_spawn"],["Go","生成间隔（秒）","param1"],["Go","每批请求数","param6"],["Spawn","立即生成 1 只",""],["Difficulty","本图难度",""],["Go","单双开关","param5"],["Go","统一自动生成","param0"],["Refresh","刷新实际值",""]]],"live":["在场 Tank",7,[["Go","选择在场 Tank","list"],["Go","实时监控","monitor"],["Oldest","处死最早",""],["Newest","处死最新",""],["Clear","清理全部",""]]],"list":["选择在场 Tank",4,[]],"tank":["选中 Tank",3,[["Go","单克预设","profile"],["Nearest","最近生还者与允许投距",""],["Kill","处死该 Tank",""],["Heal","治疗至满血",""],["Hp","设置血量",""],["Health","应用当前血量策略",""],["Window","重开首石窗口",""],["Strategy","该 Tank 首石策略",""],["Reset","重置该 Tank 统计",""]]],"profile":["单克预设",7,[["Single","投石型","1"],["Single","近战型","2"],["Single","清除并跟随当前设置","0"]]],"save":["控场预设与保存",7,[["Store","保存当前设置",""],["Load","重新加载设置",""],["Go","预设槽 1–8","presets"],["Restore","恢复本组初始值",""]]],"presets":["预设槽 1–8",6,[["Slot","预设槽 1","0"],["Slot","预设槽 2","1"],["Slot","预设槽 3","2"],["Slot","预设槽 4","3"],["Slot","预设槽 5","4"],["Slot","预设槽 6","5"],["Slot","预设槽 7","6"],["Slot","预设槽 8","7"]]],"preset":["预设槽 1",7,[["Apply","应用该预设",""],["SaveAs","保存当前参数到该槽",""],["Rename","重命名该槽",""],["Delete","删除该槽",""]]],"monitor":["监控与调试",4,[["Refresh","刷新监控数据",""],["Debug","调试输出",""],["Events","事件日志",""],["Report","导出诊断",""]]],"info":["状态与调试",7,[["Status","控场状态",""],["Go","监控与调试","monitor"],["Go","命令帮助","commands"],["Probe","重新探测",""],["Report","导出诊断",""]]],"commands":["命令帮助",5,[["Help","!tank1","1"],["Help","!tank / !tankmenu","2"],["Help","!tank_spawn","3"],["Help","!tank_clear / !tank_kill","4"],["Help","!tank_status / !tank_diag","5"],["Help","!tank_dump","6"],["Help","!tank_help","7"]]]};
+
+const bytes=s=>new TextEncoder().encode(s).length;
+const on=v=>v?'开':'关';
+const grey=(label,value='不可用')=>({label,value,off:true});
+const explain=(label,detail,value='说明')=>act(label,()=>show(detail),detail,value);
+let settings;
+function protect(question,commit){
+ const close=()=>{route.pop();show('已取消，未更改。')};
+ menu('confirm',question,'按 1 取消、2 确认。按 8 返回，按 0 退出。',[
+  act('取消',close),act('确认',()=>{route.pop();commit()})
+ ]);
+ openMenu('confirm')
+}
+function numberOK(v,lo,hi,int){
+ const num=Number(v);
+ return (int?/^[+-]?(?:\d+(?:\.0*)?|\.0+)$/:/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i).test(v)&&v!==''&&
+ Number.isFinite(num)&&num>=lo&&num<=hi&&(!int||Number.isInteger(num)&&Math.fround(num)===num)&&!(num===0&&/[1-9]/.test(v.split(/e/i)[0]))
+}
+function format(id,v=settings[id]){
+ if(labels[id])return labels[id][v];
+ return ranges[id]?String(v):on(v)
+}
+const index=id=>id.startsWith('param')?Number(id.slice(5)):NaN;
+function renderRow(page,[op,label,arg]){
+ const id=index(page),step=Number(label.split(' ').at(-1)),target=index(arg);
+ const note=hints[id]||'';
+ function change(v){
+  const range=ranges[id];
+  if(range&&(v<range[0]||v>range[1]||range[2]&&Math.fround(v)!==v))return show('超出练习范围或精度不足，保留当前值。');
+  settings[id]=v;afterEdit(id,v);
+  show(pages[page][0]+'已设为「'+format(id)+'」。')
+ }
+ switch(op){
+ case 'Go':
+  if(!pages[arg])return explain(label,more(target,label));
+  return link(label,arg,'','',Number.isFinite(target)?format(target):arg==='death'?on(settings[77]):'');
+ case 'Note':return explain(label,note,'');
+ case 'Flip':return act(label,()=>change(settings[id]?0:1),note,format(id));
+ case 'All':return act(label,()=>change(2),note);
+ case 'Step':return act(label,()=>change(Number((settings[id]+Math.sign(+arg)*step).toFixed(6))),note);
+ case 'Quick':return act(label,()=>change(id===64?+arg:step),note);
+ case 'Default':case 'Original':
+  if(op==='Original'&&!initial.has(id))return grey(label,'无记录');
+  return act(label,()=>protect(label+'？',()=>change(defaults[id])),op==='Original'?'使用本例记录的初始值。':'恢复注册的默认值。',format(id,defaults[id]));
+ case 'Input':return act(label,()=>{
+  const [lo,hi,int]=ranges[id],hint='练习范围为 '+lo+' 至 '+hi+(int?'，请输入可精确表示的整数。':'。');
+  askInput(pages[page][0],hint,String(settings[id]),v=>numberOK(v,lo,hi,int)?'':'输入无效。'+hint,v=>change(+v))
+ });
+ case 'Refresh':return act(label,()=>show('已刷新本页示例。实际读数请在游戏中查看。'));
+ default:return localRow(page,op,label,arg)
+ }
+}
+function init(){
+ Object.assign(defaults,values);
+ for(const [id,[title,size,rows]] of Object.entries(pages)){
+  menu(id,()=>pageTitle(id,title),()=>val(hints[id]||hints[index(id)]),
+    ()=>[...prefix(id),...rows.map(row=>renderRow(id,row))],
+    ()=>id.startsWith('param')?'当前值　'+format(index(id)):summary(id),size)
+ }
+ $('#reset').onclick=()=>reset(false);
+ reset(true)
+}
+function reset(first){
+ settings={...defaults};resetLocal();start(first)
+}
+function start(first=false){
+ route=[{id:'home',page:0}];editor=null;reopen();
+ show(first?'':'已打开本组菜单。',false)
+}
+
+
+let presets,slot;
+function resetSlots(){presets=[];slot=0;stored=null}
+function reopen(){}
+function pageTitle(id,title){
+ return id==='preset'?'预设 '+(slot+1)+'：'+(presets[slot]?.name||'（空）'):title
+}
+function saveHelp(size){
+ return {
+  save:'普通设置只保存本组插件参数。预设还可包含本组已绑定的可写引擎参数。练习只记录本页演示的参数。',
+  presets:'本组独享 8 个预设槽，每页 '+size+' 个。按槽位对应的数字进入，按 2 保存当前参数。',
+  preset:'空槽可按 2 保存。保存和改名都要先输入名称，再按 2 确认。按 1 取消确认。名称限 1–31 个 UTF-8 字节。'
+ }
+}
+function saveRow(op,label,arg){
+ const saved=presets[slot],tag='预设 '+(slot+1);
+ if(['Apply','Rename','Delete'].includes(op)&&!saved)return grey(label,'空槽');
+ const request=(question,fn,value='')=>act(label,()=>protect(question+'？',fn),'',value);
+ switch(op){
+ case 'Slot':return {...link('预设 '+(+arg+1),'preset','','',presets[arg]?.name||'空'),select:()=>slot=+arg};
+ case 'Store':return request('保存本组当前设置',()=>{stored={...settings};show('本组设置已保留在当前页面。')},stored?'已保存':'未保存');
+ case 'Load':return request('重新加载本组设置',()=>{if(stored)settings={...stored};show(stored?'已加载本组设置。':'本例尚未保存设置，当前值不变。')});
+ case 'Restore':return request('恢复本组初始值',()=>{for(const i of initial)settings[i]=defaults[i];show('已恢复本组有初始记录的示例参数。')});
+ case 'Apply':return request('应用'+tag,()=>{settings={...saved.values};show('已应用「'+saved.name+'」。')});
+ case 'Delete':return request('删除'+tag,()=>{delete presets[slot];show('已清空'+tag+'。')});
+ case 'Rename':case 'SaveAs':return act(label,()=>{
+  const rename=op==='Rename';
+  askInput(rename?'重命名':'保存预设','名称限 1–31 个 UTF-8 字节。一个常用汉字占 3 字节。',saved?.name||'',
+   v=>!v||bytes(v)>31||/[\x00-\x1f\x7f]/.test(v)?'名称需为 1–31 字节且不含控制字符。请重新选择操作。':'',
+   name=>protect(tag+(rename?' 改名为':' 覆盖为')+'「'+name+'」？',()=>{
+    presets[slot]={name,values:rename?saved.values:{...settings}};
+    show(tag+(rename?'已改名。':'已保存。'))
+   }))
+ });
+ default:throw Error('未知操作 '+op)
+ }
+}
+
+
+const homeCaption='先试一次手动生成';
+const values={0:1,1:2,5:0,6:1,64:0,67:6,70:30,71:1,72:1,73:1.5,74:1,75:1};
+const initial=new Set(Object.keys(values).map(Number).filter(i=>i!==67));
+const ranges={1:[0.5,600],6:[1,2147483520,true],64:[0,2,true],67:[1,20,true],70:[0,3600,true],73:[0.5,7]};
+const labels={64:['跟随难度','全队遮挡','前线'],71:['关','仅本模式','所有合作'],72:['关','仅本模式','所有合作']};
+let players,tank,difficulty,debug,events;
+const hints={
+ home:'1 → 4　请求生成 1 只\n1 → 5　切换本图难度\n2 → 2　查看实时监控',
+ spawn:'自动按间隔和批量请求生成。按 4 单独请求一只，按 5 循环切换本图难度。实际生成受出门、落点和资源限制。',
+ live:'按 1 选择在场 AI，按 2 进入监控。处死和清理都需确认。清场不会关闭自动生成。',
+ list:'每页最多 4 只 AI。选中后只操作该只。游戏会重新检查目标是否有效及操作权限。',
+ monitor:'每页 4 行，名单之后依次是刷新、调试、事件日志和诊断。监控可列出玩家 Tank，只有符合条件的 AI 可选。按 8 可从单体首页返回原页。',
+ tank:'第 1 页选预设或处死，第 2 页调血量，第 3 页管首石和统计。单只血量操作不改脚本。',
+ profile:'仅更改选中 AI 的预设。实际效果取决于当前状态。',
+ info:'按 2 进入动态名单。调试与事件记录只涉及控场菜单操作。「导出诊断」只在聊天栏显示摘要。要写入诊断文件，请使用 !tank_dump。',
+ commands:'点击查看命令用途。维护命令可能直接执行，不经过菜单确认。此处不发送命令。',
+ place:'先按 1 选择刷点规则。标为「说明」的项目只介绍用途，不模拟调整。',
+ rules:'第一页设置挂机、过场、团灭和友伤。按 9 查看后续项目。「说明」只介绍用途。',
+ ...saveHelp(6),
+ 0:'控制自动生成。手动请求与自动批量分开。',
+ 1:'按 1 或 2 以半秒为单位调整，按 5 输入秒数，按 9 选常用值。练习采用菜单标示范围。',
+ 5:'关闭设为每批 1 只，开启设为每批 2 只。实际批量请查看每批请求数。',
+ 6:'只影响自动生成。手动仍请求 1 只。实际数量还受目标、落点和资源限制。',
+ 64:'0 跟随难度，1 要求全队遮挡，2 使用前线选位。',
+ 67:'调整选位重试次数。本例未记录该项初始值。',
+ 70:'设置挂机阈值，0 关闭倒计时。达到阈值后开始 10 秒倒计时。',
+ 71:'可选择关闭、仅 Tank Run 合作或所有合作。保留必要的开门与传送流程。',
+ 72:'仅在游戏确认合作团灭后缩短等待。',
+ 73:'以秒为单位调整团灭重开等待，需配合快进重开。',
+ 74:'仅影响 Tank Run 合作中生还者之间的友伤。',
+ 75:'在 Tank Run 合作中取消生还者水中减速。'
+};
+function more(i,l){
+ return ({65:'控制刷点与存活生还者的最小距离。',66:'限制刷点与领先玩家的最大距离。',68:'用于查看选位失败时的回退设置，实际是否回退取决于生成路径。'})[i]||'「'+l+'」取决于引擎是否提供对应参数。游戏中可查看可用状态，练习不模拟引擎读数。'
+}
+function afterEdit(i,v){if(i===5)settings[6]=v+1}
+function make(id){return {id,hp:id===3?2750:4000,max:4000,profile:'跟随',first:true}}
+function resetLocal(){
+ resetSlots();players=[2,3,4,5,6].map(make);tank=null;debug=events=false;difficulty=3
+}
+const level=()=>['简单','普通','困难','专家'][difficulty];
+const headline=()=>level()+'　自动'+on(settings[0])+'　每 '+settings[1]+' 秒 × '+settings[6]+' 只';
+const count=()=> '在场 AI '+players.length+' 只';
+function summary(id){
+ if(['home','spawn'].includes(id))return headline();
+ if(['monitor','list','live'].includes(id))return count();
+ if(['profile','tank'].includes(id))return '#'+tank.id+'　血量 '+tank.hp+' / '+tank.max+'　'+tank.profile;
+ return ''
+}
+function prefix(id){
+ if(!['monitor','list'].includes(id))return [];
+ return players.length?[...players].sort((a,b)=>a.id-b.id).map(t=>({...link('AI Tank #'+t.id,'tank','','','血量 '+t.hp),select:()=>tank=t})):[grey('暂无在场 Tank','')]
+}
+function localRow(page,op,label,arg){
+ const status=()=>headline()+'，'+count()+'。';
+ switch(op){
+ case 'Toggle':return act(label,()=>{settings[0]^=1;show('自动生成已'+on(settings[0])+'。')},'',on(settings[0]));
+ case 'Spawn':return act(label,()=>{
+  if(players.length>=253)return show('本例已没有可用位置。');
+  let id=2;while(players.some(t=>t.id===id))id++;
+  const item=make(id);item.hp=item.max;players.push(item);show('已模拟一次成功请求。'+count()+'。')
+ },'手动只请求一只，不改变每批请求数。');
+ case 'Difficulty':return act(label,()=>{difficulty=(difficulty+1)%4;show('本图难度已切换为'+level()+'。')},'配置完成且难度变量可用时可调整。',level());
+ case 'Script':return explain(label,'在游戏中重新探测脚本，刷新生成相关读数。');
+ case 'Help':return explain(label,['','打开开局与控场。','这两个命令都可打开本组菜单。','手动请求生成，默认一只。','清理 AI 或按编号、出生顺序处死。命令直接执行。','分别用于查维护状态、探测并导出诊断。','维护命令，可导出诊断。本菜单不写文件。','在聊天栏查看文字帮助。'][arg],'');
+ case 'Status':return act(label,()=>show(status()));
+ case 'Probe':case 'Report':return act(label,()=>show(status()+(op==='Report'?'聊天栏仅显示摘要，不写文件。要写入诊断文件，请使用 !tank_dump。':'有写权限时会重新探测脚本。')+'游戏会显示生成接口、脚本及出门状态。'));
+ case 'Debug':return act(label,()=>{debug=!debug;show('控场菜单调试输出已'+on(debug)+'。')},'',on(debug));
+ case 'Events':return act(label,()=>{events=!events;show('控场菜单写操作记录已'+on(events)+'。练习不会写日志。')},'',on(events));
+ case 'Clear':return act(label,()=>protect('清理全部 AI（自动不变）？',()=>{players=[];tank=null;show('示例名单已清空。自动生成仍为'+on(settings[0])+'。')}));
+ case 'Oldest':case 'Newest':case 'Kill':{
+  const t=op==='Kill'?tank:players.at(op==='Oldest'?0:-1);
+  if(!t)return grey(label,'无目标');
+  return act(label,()=>protect('#'+t.id+' '+label+'？',()=>{
+   players=players.filter(p=>p!==t);tank=null;if(page==='tank')route.pop();show('示例 #'+t.id+' 已退场。')
+  }))
+ }
+ case 'Nearest':return explain(label,'游戏会显示最近生还者、距离及允许投距。允许投距为 −1 表示未知。');
+ case 'Hp':return act(label,()=>askInput('设置血量','请输入正整数。高于上限时同步提高上限。',String(tank.hp),
+  v=>numberOK(v,1,2147483520,true)?'':'血量需为可精确表示的正整数。',
+  v=>protect('#'+tank.id+' 设置血量 '+Number(v)+'？',()=>{tank.hp=+v;tank.max=Math.max(+v,tank.max);show('只调整所选 AI 的血量。')})));
+ case 'Heal':case 'Health':case 'Strategy':case 'Window':case 'Reset':case 'Single':
+  return act(label,()=>protect('#'+tank.id+' '+label+'？',()=>{
+   if(op==='Heal')tank.hp=tank.max;
+   if(op==='Single')tank.profile=+arg?label:'跟随';
+   if(op==='Strategy')tank.first=!tank.first;
+   if(op==='Window')tank.first=true;
+   show(({Health:'只对所选 AI 请求应用血量策略，不回写脚本。本例未设覆盖值。',Heal:'该 AI 已恢复满血。',Single:'该 AI 的预设已更新。',Strategy:'单只首石策略已'+on(tank.first)+'。',Window:'先开启该只首石策略，再尝试开窗。结果取决于实际状态。',Reset:'游戏会重置该只的出拳、投石及接敌等统计。'})[op])
+  }),'',op==='Strategy'?on(tank.first):'');
+ default:return saveRow(op,label,arg)
+ }
+}
+
+
+init();
+</script></body></html>

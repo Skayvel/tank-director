@@ -1,0 +1,183 @@
+{
+ "capacity251.inc": [
+  [
+   0,
+   57
+  ],
+  [
+   "    auto base = (uint8_t *)TR251_Selected(p.module);\n"
+  ],
+  [
+   58,
+   79
+  ],
+  [
+   99,
+   134
+  ],
+  [
+   175,
+   190
+  ],
+  [
+   "    auto base = (uint8_t *)TR251_Selected(r.module);\n"
+  ],
+  [
+   191,
+   208
+  ],
+  [
+   280,
+   287
+  ],
+  [
+   "    auto base = (uint8_t *)TR251_Selected(\"server.dll\"); if (!base) return 0;\n"
+  ],
+  [
+   288,
+   320
+  ],
+  [
+   "    auto base = (uint8_t *)TR251_Selected(\"server.dll\"); if (!base) return 0;\n"
+  ],
+  [
+   321,
+   373
+  ],
+  [
+   "    auto base = (uint8_t *)TR251_Selected(\"server.dll\"); if (!base) return 0;\n"
+  ],
+  [
+   374,
+   471
+  ],
+  [
+   492,
+   519
+  ],
+  [
+   "    auto base = (uint8_t *)TR251_Selected(\"server.dll\"); if (!base) return 0;\n"
+  ],
+  [
+   520,
+   541
+  ]
+ ],
+ "validation251.inc": [
+  [
+   "struct TR251_Required {\n"
+  ],
+  [
+   12,
+   20
+  ],
+  [
+   "static const TR251_Required requiredPatches[] = {\n"
+  ],
+  [
+   21,
+   55
+  ],
+  [
+   "struct TR251_Call {const char *module; uint32_t at,target;};\n",
+   "static const TR251_Call requiredCall=    {\"server.dll\", 0xfc862, 0xf8830};\n"
+  ],
+  [
+   55,
+   56
+  ],
+  [
+   "static const char *TR251_Validate(const uint8_t *engine,unsigned es,const uint8_t *base,unsigned ss,uint32_t logical) {\n",
+   "    if(!base || !engine || ss!=0x982000 || es!=0x73f000) return \"image.size\";\n",
+   "    for(const auto &p:requiredPatches) {\n",
+   "        bool game=!strcmp(p.module,\"server.dll\");\n",
+   "        if(!game && strcmp(p.module,\"engine.dll\")) return \"patch.unknown-image\";\n",
+   "        if(!p.nbytes || p.nbytes>sizeof(p.expect) || p.rva>(game?ss:es)-p.nbytes) return \"patch.range\";\n",
+   "        if(memcmp((game?base:engine)+p.rva,p.expect,p.nbytes)) return p.desc;\n",
+   "    }\n",
+   "    if(strcmp(requiredCall.module,\"server.dll\") || requiredCall.at>ss-5 || requiredCall.target>=ss) return \"call.range\";\n",
+   "    auto siteCall=base+requiredCall.at;\n",
+   "    int32_t delta;\n",
+   "    memcpy(&delta,siteCall+1,sizeof(delta));\n",
+   "    if(*siteCall!=0xe8 || int64_t(requiredCall.at)+5+delta!=requiredCall.target) return \"call.original-target\";\n",
+   "    {\n",
+   "    const uint8_t *site = base + 0x27a540;\n",
+   "    static const uint8_t expect[9] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x30, 0x53, 0x56, 0x57};\n",
+   "    if (memcmp(site, expect, sizeof(expect)) != 0) return \"server.damage-guard\";\n"
+  ],
+  [
+   69,
+   70
+  ],
+  [
+   "{\n",
+   "    const uint8_t *site = base + 0xf508c;\n"
+  ],
+  [
+   330,
+   332
+  ],
+  [
+   "    if (memcmp(site, expect, sizeof(expect)) != 0 || memcmp(base + 0xf513a, expect_uncached, 2) != 0 || base[0xf5060] != 0x55) return \"server.movement-cache\";\n"
+  ],
+  [
+   359,
+   360
+  ],
+  [
+   "{\n",
+   "    const uint8_t *inv = base + 0x1aefd4, *rep = base + 0x1af386, *ctr = base + 0x1af394;\n",
+   "    const uint32_t oldArr = (uint32_t)(logical + 0x804200), ctrVar = (uint32_t)(logical + 0x78ad88);\n"
+  ],
+  [
+   382,
+   387
+  ],
+  [
+   "if(!ok) return \"server.query-cache\";\n"
+  ],
+  [
+   398,
+   400
+  ],
+  [
+   "const uint8_t *heads=nullptr;\n",
+   "        const uint32_t oldHeads = (uint32_t)(logical + 0x81e200), nh = (uint32_t)(uintptr_t)heads, k = (uint32_t)chains / 8;\n"
+  ],
+  [
+   410,
+   419
+  ],
+  [
+   "for(const auto &s: sites) if(s.rva>ss-4 || *(const uint32_t*)(base+s.rva)!=s.expect) return \"server.query-chain\";\n",
+   "                const uint8_t *hs = base + 0x1af639; static const uint8_t hx[5] = {0x03, 0xC2, 0x03, 0xC7, 0x25};\n",
+   "if(memcmp(hs,hx,5)) return \"server.query-hash\";\n"
+  ],
+  [
+   469,
+   470
+  ],
+  [
+   "{\n",
+   "    const uint8_t *fn = base + 0x33060, *sb = base + 0x36b20;\n"
+  ],
+  [
+   521,
+   524
+  ],
+  [
+   "    if (memcmp(fn, pro, 9) || memcmp(sb + 0x33, sb1, 6) || memcmp(sb + 0x53, sb2, 6)) return \"server.bone-lock\";\n"
+  ],
+  [
+   540,
+   541
+  ],
+  [
+   "return nullptr;\n"
+  ],
+  [
+   561,
+   562
+  ]
+ ]
+}

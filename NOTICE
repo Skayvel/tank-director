@@ -1,3 +1,16 @@
+Tank Run 公开版补充说明
+
+个人平台的可复建源、第三方署名、配置模板和固定上游见 platform/NOTICE.md。
+以下原文保留 v2.3.3 的贡献与依赖记录。感谢 clpyjf813428-hash 通过
+PR #1 贡献攻击控制，原始提交 018467c。各文件的许可标识优先。
+
+251-f 维护源码另见 legacy/251-f/SOURCES.zh-CN.md。自有部分采用
+GPL-3.0-or-later，engine251.cpp 采用 GPL-3.0-only。SourceMod 差异
+适用 AlliedModders 原许可和例外。构建时外部提供 Left255Dead
+v0.2.0-demo（xpbeats00-sudo，GPLv3）、MetaMod:Source（AlliedModders，
+zlib/libpng）、SourceMod、Left4DHooks 与授权的 L4D2 SDK。运行时组合
+按 GPLv3 及适用的上游例外处理。源码附件不含旧运行包或游戏文件。
+
 Tank Director — L4D2 Tank Run Control Center
 Copyright (C) 2026 Tank Director contributors
 

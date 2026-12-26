@@ -1,0 +1,437 @@
+{
+ "core/coord255.h": [
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "aa2252eb1f43b1f9c0c7a2c12879f40ee58162e0d0f3d393399e37f4e468ef45",
+  [
+   [
+    0,
+    0,
+    [
+     "// SPDX-License-Identifier: GPL-3.0-or-later\n",
+     "#pragma once\n",
+     "// Same-build in-process interface returned only by the joint MM:S owner.\n",
+     "// No sockets, console commands, external loader or override of engine getters.\n",
+     "namespace tr263 {\n",
+     "static constexpr const char* agreementName=\"TR263Listen_F3_003\";\n",
+     "struct Agreement {\n",
+     "    virtual bool activate(void* edictList,int arg,int globals,int manager,int built,int edicts)=0;\n",
+     "    virtual bool observe(int tick,int slot,int uid,unsigned serial,int byUid,int bySerial,bool human,bool local)=0;\n",
+     "    virtual void departed(int slot,unsigned serial)=0;\n",
+     "    virtual void endMap()=0;\n",
+     "};\n",
+     "}"
+    ]
+   ]
+  ]
+ ],
+ "core/serial251.h": [
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "97636aeb105023ae86bdbd4db80f9f385440aeb948ed8a0c41e4c09fc893d4c1",
+  [
+   [
+    0,
+    0,
+    [
+     "// SPDX-License-Identifier: GPL-3.0-or-later\n",
+     "#pragma once\n",
+     "// Preserve the 8+24 bit SourceMod ABI, skip INVALID_SERIAL for index 255.\n",
+     "inline unsigned TR251_NextSerial(unsigned index, unsigned &counter) {\n",
+     "    unsigned generation=counter++ & 0xffffffu;\n",
+     "    if(index==255 && generation==0xffffffu) generation=counter++ & 0xffffffu;\n",
+     "    return generation;\n",
+     "}\n"
+    ]
+   ]
+  ]
+ ],
+ "core/PlayerManager.cpp": [
+  "f05ae0eb3660d175328ee68027fc177508c0e79c8283314ce31803ed83759283",
+  "e2c28a0617dd0e40f8dabb09548f4e1bcc22b1ea0f20ba66ac6df8e1e35f3b6a",
+  [
+   [
+    0,
+    0,
+    [
+     "\n",
+     "// Modified by Tank Run contributors 2026-12-24 for TR251 only. See SOURCES.zh-CN.md.\n"
+    ]
+   ],
+   [
+    32,
+    32,
+    [
+     "#include \"serial251.h\"\n",
+     "#if defined(_WIN32)\n",
+     "#include <windows.h>\n",
+     "#endif\n",
+     "#include <cstdlib>\n",
+     "#include <cstdio>\n",
+     "static_assert(SM_MAXPLAYERS == 255 && sizeof(serial_t) == 4, \"TR251 requires 8+24 bit player serials\");\n"
+    ]
+   ],
+   [
+    57,
+    57,
+    [
+     "// SPDX-License-Identifier: GPL-3.0-or-later\n",
+     "#include \"coord255.h\"\n",
+     "namespace {\n",
+     "static tr263::Agreement* jointAgreement(){\n",
+     "    if(!g_SMAPI)return nullptr;\n",
+     "    int result=META_IFACE_FAILED;\n",
+     "    PluginId id=0;\n",
+     "    void* candidate=g_SMAPI->MetaFactory(tr263::agreementName,&result,&id);\n",
+     "    return result==META_IFACE_OK&&id>0?static_cast<tr263::Agreement*>(candidate):nullptr;\n",
+     "}\n",
+     "static tr263::Agreement* activated263=nullptr;\n",
+     "static tr263::Agreement* current263(){\n",
+     "    if(!activated263)return nullptr;\n",
+     "    auto* current=jointAgreement();\n",
+     "    if(current!=activated263){\n",
+     "        activated263=nullptr;\n",
+     "        Msg(\"[TR263] event=stop reason=missing-joint-owner\\n\");\n",
+     "        return nullptr;\n",
+     "    }\n",
+     "    return current;\n",
+     "}\n",
+     "static void frame263(bool simulating){\n",
+     "    if(!activated263||!simulating||!gpGlobals||gpGlobals->tickcount<0||gpGlobals->tickcount%30)return;\n",
+     "    auto* joint=current263();\n",
+     "    if(!joint)return;\n",
+     "    const int active=gpGlobals->maxClients;\n",
+     "    if(active!=255){activated263=nullptr;return;}\n",
+     "    for(int i=1;i<=active;i++){\n",
+     "        if(gpGlobals->maxClients!=active||g_Players.GetMaxClients()!=active){\n",
+     "            Msg(\"[TR263] event=stop reason=capacity-changed\\n\");\n",
+     "            activated263=nullptr;return;\n",
+     "        }\n",
+     "        CPlayer* player=g_Players.GetPlayerByIndex(i);\n",
+     "        if(!player||!player->IsConnected()||!player->IsInGame()){\n",
+     "            if(i==1)return;\n",
+     "            continue;\n",
+     "        }\n",
+     "        const int uid=player->GetUserId();\n",
+     "        const unsigned serial=player->GetSerial();\n",
+     "        const bool human=!player->IsFakeClient();\n",
+     "        const char* ip=human?player->GetIPAddress():nullptr;\n",
+     "        bool local=ip&&(!strcmp(ip,\"127.0.0.1\")||!_stricmp(ip,\"loopback\"));\n",
+     "        if(ip&&!strncmp(ip,\"127.0.0.1:\",10)&&ip[10]&&strspn(ip+10,\"0123456789\")==strlen(ip+10)&&strlen(ip+10)<=5&&atoi(ip+10)<65536)local=true;\n",
+     "        if(uid<1||uid>65535||!serial||serial==~0u||int(serial&255u)!=i||\n",
+     "            !joint->observe(gpGlobals->tickcount,i,uid,serial,g_Players.GetClientOfUserId(uid),\n",
+     "                 g_Players.GetClientFromSerial(serial),human,local))return;\n",
+     "    }\n",
+     "}\n",
+     "}\n"
+    ]
+   ],
+   [
+    153,
+    153,
+    [
+     "    g_SourceMod.AddGameFrameHook(frame263);\n",
+     "\n"
+    ]
+   ],
+   [
+    223,
+    223,
+    [
+     "    g_SourceMod.RemoveGameFrameHook(frame263); activated263=nullptr;\n",
+     "\n"
+    ]
+   ],
+   [
+    312,
+    312,
+    [
+     "\n",
+     "    // TR263 F3: do not start map forwards on a mismatched engine/manager.\n",
+     "    // Build capacity and the number of actually activated slots are distinct.\n",
+     "    if (!gpGlobals || !pEdictList || edictCount <= clientMax ||\n",
+     "        clientMax != m_maxClients || gpGlobals->maxClients != clientMax ||\n",
+     "        engine->IsDedicatedServer() || clientMax != 255 || SM_MAXPLAYERS != 255 || activated263) {\n",
+     "        Msg(\"[TR263] event=stop reason=unverified-map manager=%d global=%d argument=%d\\n\",\n",
+     "            m_maxClients,gpGlobals?gpGlobals->maxClients:-1,clientMax);\n",
+     "        return;\n",
+     "    }\n",
+     "    auto* owner263=jointAgreement();\n",
+     "    if(!owner263||!owner263->activate(pEdictList,clientMax,gpGlobals->maxClients,m_maxClients,SM_MAXPLAYERS,edictCount)){\n",
+     "        Msg(\"[TR263] event=stop reason=joint-table-or-capacity-not-proven\\n\");\n",
+     "        return;\n",
+     "    }\n",
+     "    activated263=owner263;\n",
+     "    Msg(\"[TR263] event=activate compiled=%d manager=%d global=%d argument=%d edicts=%d\\n\",\n",
+     "        SM_MAXPLAYERS,m_maxClients,gpGlobals->maxClients,clientMax,edictCount);\n",
+     "\n"
+    ]
+   ],
+   [
+    776,
+    776,
+    [
+     "    if(auto* active=current263())active->endMap(); activated263=nullptr;\n",
+     "\n"
+    ]
+   ],
+   [
+    820,
+    820,
+    [
+     "    if(auto* active=current263()){int i=IndexOfEdict(pEntity); if(i>=1&&i<=m_maxClients&&i<=255&&m_Players[i].IsConnected())active->departed(i,m_Players[i].GetSerial());}\n",
+     "\n"
+    ]
+   ],
+   [
+    1929,
+    1930,
+    [
+     "\t// This engine build must never index beyond the physical player arrays.\n",
+     "    if (newvalue < 0 || newvalue > SM_MAXPLAYERS)\n",
+     "    {\n",
+     "        fprintf(stderr, \"TR251: invalid MaxClients %d, cannot continue\\n\", newvalue);\n",
+     "        std::abort();\n",
+     "    }\n",
+     "    if (newvalue == MaxClients())\n"
+    ]
+   ],
+   [
+    1961,
+    1961,
+    [
+     "\tif (serial == ~0u || !client || client > m_maxClients) return 0;\n"
+    ]
+   ],
+   [
+    2030,
+    2031,
+    [
+     "\tm_Serial.bits.serial = TR251_NextSerial(m_iIndex, g_PlayerSerialCount);\n"
+    ]
+   ]
+  ]
+ ],
+ "public/IPlayerHelpers.h": [
+  "55fa0f2ed6e632b59639d900c9edda4a0242d2ec42360bc7fcd87bb4d37979ab",
+  "31d958292eb025e8da47ffcfdfd317cf77862bef29a75bc159392514761d4ee5",
+  [
+   [
+    0,
+    0,
+    [
+     "// Modified by Tank Run contributors 2026-12-24 for TR251 only. See SOURCES.zh-CN.md.\n"
+    ]
+   ],
+   [
+    51,
+    52,
+    [
+     "#define SM_MAXPLAYERS\t\t\t\t255\t\t/**< Maxplayer Count */\n"
+    ]
+   ]
+  ]
+ ],
+ "plugins/include/clients.inc": [
+  "536ca886e475e8bad39dabfda16183c29474e30c53ce1863969e60bd1468a70b",
+  "1f79ef4d6acbac03de0ca971f4f9bb1ce8055cf8cc76ea3747e09a0827d6e6f2",
+  [
+   [
+    0,
+    0,
+    [
+     "// Modified by Tank Run contributors 2026-12-24 for TR251 only. See SOURCES.zh-CN.md.\n"
+    ]
+   ],
+   [
+    71,
+    72,
+    [
+     "#define MAXPLAYERS      255  /**< Maximum number of players SourceMod supports */\n"
+    ]
+   ]
+  ]
+ ],
+ "extensions/sdktools/voice.cpp": [
+  "446c9d70f21f1eef35054c7d66bef19fb5aa14c6f184d2688385007059e99b9b",
+  "20be42fd91e83033e146e86bd318504764cddf1b0f0688d674dec20d6db1fedd",
+  [
+   [
+    0,
+    0,
+    [
+     "// Modified by Tank Run contributors 2026-12-24 for TR251 only. See SOURCES.zh-CN.md.\n"
+    ]
+   ],
+   [
+    114,
+    115,
+    [
+     "\tif (client >= 1 && client <= SM_MAXPLAYERS && (args.ArgC() > 1) && (stricmp(args.Arg(0), \"vban\") == 0))\n"
+    ]
+   ],
+   [
+    116,
+    117,
+    [
+     "\t\tfor (int i = 1; (i < args.ArgC()) && (i <= (SM_MAXPLAYERS + 31) / 32); i++)\n"
+    ]
+   ],
+   [
+    119,
+    120,
+    [
+     "\t\t\tif (sscanf(args.Arg(i), \"%lx\", &mask) != 1) continue;\n"
+    ]
+   ],
+   [
+    123,
+    124,
+    [
+     "\t\t\t\tint dest = 1 + j + 32 * (i - 1);\n",
+     "                if (dest > SM_MAXPLAYERS) break;\n",
+     "                g_ClientMutes[client][dest] = !!(mask & (1UL << j));\n"
+    ]
+   ],
+   [
+    133,
+    133,
+    [
+     "    if (iSender < 1 || iReceiver < 1 || iSender > SM_MAXPLAYERS || iReceiver > SM_MAXPLAYERS)\n",
+     "        RETURN_META_VALUE(MRES_IGNORED, bListen);\n"
+    ]
+   ],
+   [
+    179,
+    179,
+    [
+     "    if (client < 1 || client > SM_MAXPLAYERS) return;\n",
+     "    // Clear both directions even when no global voice override is registered.\n",
+     "    for (int slot = 1; slot <= SM_MAXPLAYERS; ++slot)\n",
+     "        g_ClientMutes[client][slot] = g_ClientMutes[slot][client] = false;\n"
+    ]
+   ]
+  ]
+ ],
+ "core/sourcemm_api.cpp": [
+  "dfe49520d857bfee722e0aa97ec914f84e6c27f2aa24a1be1460cf453fb8c4cc",
+  "4c9a60ef12b42a0e66d5be0cee2acc2c733142ff764ab4687a6e74ca32609bf1",
+  [
+   [
+    67,
+    67,
+    [
+     "// TR301: F3 private local Listen only.\n",
+     "#include \"private301.h\"\n",
+     "#include <windows.h>\n",
+     "#include <tier0/icommandline.h>\n"
+    ]
+   ],
+   [
+    94,
+    94,
+    [
+     "\n",
+     "    if (!tr301::arguments(CommandLine(),engine->IsDedicatedServer()) ||\n",
+     "        !tr301::location(ismm->GetBaseDir())) {\n",
+     "        if(error && maxlen) ismm->Format(error,maxlen,\"TR301: private F3 localhost Listen path and switches required\");\n",
+     "        return false;\n",
+     "    }\n"
+    ]
+   ],
+   [
+    96,
+    96,
+    [
+     "    if (!tr301::config(icvar->GetCommandLineValue(\"sm_basepath\"),icvar->GetCommandLineValue(\"sm_corecfgfile\"))) {\n",
+     "        if(error && maxlen) ismm->Format(error,maxlen,\"TR301: expected private sm_basepath without sm_corecfgfile\");\n",
+     "        return false;\n",
+     "    }\n"
+    ]
+   ]
+  ]
+ ],
+ "core/CoreConfig.cpp": [
+  "727db9aefa27a8cb16d233f901ecc64d532f345761c6cf4a9560065412e5bdc8",
+  "b776778e658b672aae2939ec95ee21ddebfdea8cf85130fbca04af928d82c708",
+  [
+   [
+    543,
+    544,
+    [
+     "\tengine->ServerCommand(\"exec tankrun_js/sourcemod.cfg\\n\");\n"
+    ]
+   ]
+  ]
+ ],
+ "core/TimerSys.cpp": [
+  "6b62aed1da21e679be5823f975ab89b61f66377dd3b4a2c4c8c4f0d7ee044168",
+  "bef167ba3daef28b58538cb40fbdbe083bd6a600c6b47b4d4cd6d8bcb1c3c2d4",
+  [
+   [
+    217,
+    217,
+    [
+     "#include \"personal_timer.h\"\n"
+    ]
+   ],
+   [
+    221,
+    222,
+    [
+     "\t\tg_fUniversalTime += tr305::privateDelta(gpGlobals->curtime,m_fLastTickedTime,gpGlobals->interval_per_tick,gpGlobals->maxClients,gpGlobals->tickcount);\n"
+    ]
+   ]
+  ]
+ ],
+ "extensions/sdkhooks/extension.cpp": [
+  "c13b1362a7f5cda05d932921f8b4ab03a9de77bcf0a20962da9b24b693991e55",
+  "66239612380a95297f6b7fa63181dc798c9127bd2ad4391496f93479ce43eec4",
+  [
+   [
+    371,
+    372,
+    [
+     "\tSH_REMOVE_HOOK(IServerGameDLL, LevelShutdown, gamedll, SH_MEMBER(this, &SDKHooks::LevelShutdown), false);\n"
+    ]
+   ]
+  ]
+ ],
+ "extensions/sdkhooks/AMBuilder": [
+  "1c657d558f6b0ddb4f494b8855088f6599abe88f1fb021802e2f106c7865a280",
+  "dff71185cb08072da76c14747533fff4d115a95c347e0b8fefb0319353b6458b",
+  [
+   [
+    20,
+    20,
+    [
+     "    binary.compiler.cxxflags += ['/FI' + os.path.join(builder.currentSourcePath, 'tr263_containers.h')]\n"
+    ]
+   ]
+  ]
+ ],
+ "core/logic/smn_players.cpp": [
+  "9c9042f2ecb9b272cbf78ca75bf4b900f2b8ae3af868468fe909e77880d3a547",
+  "1311c3b292c58e78366843eb9a79db72bb86f1fe7174d2f32049dcb41cb7c0ea",
+  [
+   [
+    139,
+    140,
+    [
+     "\t\t\t\t\tlogger->LogError(\"[SM] Could not allocate a handle (%s, %d)\", \"smn_players.cpp\", __LINE__);\n"
+    ]
+   ]
+  ]
+ ],
+ "public/safetyhook/zydis/Zydis.c": [
+  "d34279b67c87234adaf3a9578ca83168e5188ede379d6635499caf877c9c3f37",
+  "6253c90604c3975feb5c7b9d8a1a4303aa397cf30589921bca1a43740321e537",
+  [
+   [
+    0,
+    0,
+    [
+     "#line 1 \"Zydis.c\"\n"
+    ]
+   ]
+  ]
+ ]
+}

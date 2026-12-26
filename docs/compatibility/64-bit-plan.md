@@ -1,5 +1,7 @@
 # 64 位兼容计划
 
+> 历史研究记录。适用范围以文中构建和日期为限，当前版本见[手册](../README.md)。
+
 > ⚠ **这份文档是计划，不是研究结论，也不是实现状态。**
 >
 > 截至 2026-11-20：
@@ -64,17 +66,17 @@
 1. 获取 64 位 `server.dll`，记录 SHA256 与字节数。
 2. 确认 SourceMod / Left4DHooks 有对应 64 位构建并提供可用 native。
 3. 确认 `thiscall` 在目标平台的实际约定（x64 下统一调用约定，detour 的 `CallConv` 参数要改）。
-4. 建立新的 `indexes/artifacts.json`，**旧地址全部作废**。
+4. 单独记录新构建的文件摘要，旧地址不得沿用。
 
-### 阶段 1：重新定位唯一原生依赖
+### 阶段 1：逐项核对原生依赖
 
-只需重新做一件事：定位 `CTankClaw::PrimaryAttack`。
+首石以 `CTankClaw::PrimaryAttack` 为例。目标观测、接触和伤害归因、团灭计时器与外部数据需要各自核查，见[原生数据说明](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/reference/api/gamedata.md)。
 
 - 方法同 32 位：RTTI → 虚表 → 调用上下文。
 - 生成新的字节签名，通配所有 64 位地址/位移。
 - 在 gamedata 里新增平台段（或新建文件），**注释里写新 SHA256 与新 VA**。
 
-**完成标准**：插件加载日志显示「已启用原生 CTankClaw::PrimaryAttack 拦截」。
+通过日志和动作对照验收首石入口。任何其他未获验证的路径保持关闭。
 
 ### 阶段 2：验证降级路径
 
@@ -102,7 +104,7 @@
 
 ### 阶段 4：重新做验收
 
-[验收剧本](../user-guide/validation-playbook.md) 全部重跑。32 位的「已验证」不迁移。
+[验收剧本](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/user-guide/validation-playbook.md) 全部重跑。32 位的「已验证」不迁移。
 
 ## 4. 可以复用的东西
 
@@ -111,7 +113,7 @@
 | tankrun 脚本审计（`D05`） | **完全复用**（VScript） |
 | 脚本 SHA256 与逐分支账本 | **完全复用** |
 | PC01–PC26 的参数语义映射 | 大部分复用（ConVar 名通常不变） |
-| 公开 Hook 的能力边界（`interfaces.md` 第四节） | 复用，但要核对 Left4DHooks 64 位实现是否相同 |
+| 公开 Hook 的能力边界（[接口研究](../research/interfaces/README.md) 第四节） | 复用，但要核对 Left4DHooks 64 位实现是否相同 |
 | 行为层结论（如「三层：请求/激活/离手」） | 复用为**研究假设**，必须重新验证 |
 | 产品代码结构 | 复用 |
 
@@ -139,7 +141,7 @@
 
 ## 7. 如果要开始
 
-建议先开一份独立文档 `docs/compatibility/64bit-findings.md`，按 [证据政策](../project/evidence-policy.md) 记录：
+建议先开一份独立文档 `docs/compatibility/64bit-findings.md`，按 [证据政策](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/project/evidence-policy.md) 记录：
 
 1. 新构建的 SHA256 与字节数；
 2. 每个重新定位的入口及其证据；

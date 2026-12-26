@@ -61,13 +61,14 @@ enum struct TCCombatState
     float rockAlignedAt;
     float rockAim[3];
     float lastRockCycle;
-    float launchedRockAt;
     int attackTargetUid;
     int rockTurnTargetUid;
     int rockThrowGen;
+#if defined TR_EMBEDDED_CAPACITY
+    int pairToken;
+#endif
     int killerUid;
     int heldRockRef;
-    int launchedRockRef;
     int rockSequence;
     TCCombatAttack attack;
     TCCombatAnimation animation;
@@ -114,44 +115,93 @@ void TC_CombatRemoveHeldRock(int slot)
     if (held > MaxClients && IsValidEntity(held)) RemoveEntity(held);
 }
 
+// One row per live projectile, independent of optional pairing and punishment.
+// Reusing an actor slot or an edict never transfers a previous throw's protection.
+enum struct TCFlight
+{
+    int slot;
+    int actor;
+    int birth;
+    int ref;
+    float launched;
+}
+
+TCFlight g_TCFlights[2048];
+int g_TCFlightCount;
+
+void TC_DropFlight(int i)
+{
+    g_TCFlightCount--;
+    if (i != g_TCFlightCount) g_TCFlights[i] = g_TCFlights[g_TCFlightCount];
+}
+
+void TC_ForgetFlights(int slot)
+{
+    for (int i = g_TCFlightCount - 1; i >= 0; i--)
+        if (g_TCFlights[i].slot == slot) TC_DropFlight(i);
+}
+
+void TC_CombatOnEntityDestroyed(int entity)
+{
+    if (entity <= MaxClients || g_TCFlightCount == 0) return;
+    int ref = EntIndexToEntRef(entity);
+    for (int i = g_TCFlightCount - 1; i >= 0; i--)
+        if (g_TCFlights[i].ref == ref) TC_DropFlight(i);
+}
+
+void TC_CombatOnRockDetonate(int rock)
+{
+    if (rock > MaxClients && IsValidEntity(rock)) TC_CombatOnEntityDestroyed(rock);
+}
+
+bool TC_HasFlight(int slot)
+{
+    float now = GetEngineTime();
+    bool pending;
+    for (int i = g_TCFlightCount - 1; i >= 0; i--)
+    {
+        int owner = g_TCFlights[i].slot;
+        float age = now - g_TCFlights[i].launched;
+        int rock = EntRefToEntIndex(g_TCFlights[i].ref);
+        if (age < 0.0 || age > TC_ROCK_SETTLE_MAX_AGE
+            || g_TCEntityRefs[owner] != g_TCFlights[i].actor || g_TCActorBirths[owner] != g_TCFlights[i].birth
+            || rock <= MaxClients || !IsValidEntity(rock))
+        {
+            TC_DropFlight(i);
+            continue;
+        }
+        if (owner == slot) pending = true;
+    }
+    return pending;
+}
+
+void TC_RecordFlight(int slot, int ref)
+{
+    TC_HasFlight(slot); // Sweep missed removals before appending.
+    for (int i = 0; i < g_TCFlightCount; i++)
+        if (g_TCFlights[i].ref == ref) return;
+    if (g_TCFlightCount >= sizeof(g_TCFlights)) return;
+    int n = g_TCFlightCount++;
+    g_TCFlights[n].slot = slot;
+    g_TCFlights[n].actor = g_TCEntityRefs[slot];
+    g_TCFlights[n].birth = g_TCActorBirths[slot];
+    g_TCFlights[n].ref = ref;
+    g_TCFlights[n].launched = GetEngineTime();
+}
+
 void TC_CombatReset(int slot)
 {
+    TC_ForgetFlights(slot);
     TC_CombatRemoveHeldRock(slot);
 #if defined TR_EMBEDDED_CAPACITY
+    TR_PairDrop(g_TCCombat[slot].pairToken);
     TR_Glow_ClearReplicaTank(slot);
 #endif
     TCCombatState empty;
     g_TCCombat[slot] = empty;
 }
 
-void TC_CombatOnRockDetonate(int rock)
-{
-    if (rock <= MaxClients || !IsValidEntity(rock)) return;
-    int ref = EntIndexToEntRef(rock);
-    for (int slot = 0; slot < TC_MAX_REPLICAS; slot++)
-    {
-        if (g_TCCombat[slot].launchedRockRef == ref)
-        {
-            g_TCCombat[slot].launchedRockRef = 0;
-            g_TCCombat[slot].launchedRockAt = 0.0;
-        }
-    }
-}
-
-void TC_CombatOnEntityDestroyed(int entity)
-{
-    if (entity <= MaxClients) return;
-    int ref = EntIndexToEntRef(entity);
-    for (int slot = 0; slot < TC_MAX_REPLICAS; slot++)
-    {
-        if (g_TCCombat[slot].launchedRockRef == ref)
-        {
-            g_TCCombat[slot].launchedRockRef = 0;
-            g_TCCombat[slot].launchedRockAt = 0.0;
-        }
-    }
-}
-
+// Rotation checks the full set of surviving launches, including an older rock.
 // 满员轮换投石/等待该石头结算保护（容量路径）。
 bool TC_CombatIsRockProtected(int slot, char[] reason = "", int reasonLen = 0)
 {
@@ -173,22 +223,10 @@ bool TC_CombatIsRockProtected(int slot, char[] reason = "", int reasonLen = 0)
         return true;
     }
 #endif
-    int rockRef = g_TCCombat[slot].launchedRockRef;
-    if (rockRef != 0 && rockRef != INVALID_ENT_REFERENCE)
+    if (TC_HasFlight(slot))
     {
-        int rockEnt = EntRefToEntIndex(rockRef);
-        float elapsed = GetEngineTime() - g_TCCombat[slot].launchedRockAt;
-        if (rockEnt > MaxClients && IsValidEntity(rockEnt) && elapsed >= 0.0 && elapsed <= TC_ROCK_SETTLE_MAX_AGE)
-        {
-            char cls[24];
-            if (GetEntityClassname(rockEnt, cls, sizeof(cls)) && StrEqual(cls, "tank_rock"))
-            {
-                if (reasonLen > 0) strcopy(reason, reasonLen, "补位石头飞行待结算保护");
-                return true;
-            }
-        }
-        g_TCCombat[slot].launchedRockRef = 0;
-        g_TCCombat[slot].launchedRockAt = 0.0;
+        if (reasonLen > 0) strcopy(reason, reasonLen, "补位石头飞行待结算保护");
+        return true;
     }
     return false;
 }
@@ -501,6 +539,9 @@ void TC_CombatLogRock(const char[] format, any ...)
 bool TC_CombatCreateHeldRock(int slot, int entity)
 {
     if (!g_TCCombatRockModelReady || LookupEntityAttachment(entity, "debris") <= 0) return false;
+#if defined TR_EMBEDDED_CAPACITY
+    if (!TR_EdictRoom(1, 0)) return false;
+#endif
 
     int held = CreateEntityByName("prop_dynamic_override");
     if (held <= MaxClients || !IsValidEntity(held)) return false;
@@ -559,6 +600,11 @@ bool TC_CombatHasThrowSpace(int entity, const float start[3], const float facing
 
 int TC_CombatLaunchRock(const float origin[3], const float velocity[3])
 {
+#if defined TR_EMBEDDED_CAPACITY
+    // Hand model can survive until the end of this frame. Reserve room for
+    // the actual projectile plus transient entities in the launch callback.
+    if (!TR_EdictRoom(3, 0)) return 0;
+#endif
     float angles[3];
     GetVectorAngles(velocity, angles);
     int rock = L4D_TankRockPrj(0, origin, angles, velocity);
@@ -577,6 +623,9 @@ int TC_CombatLaunchRock(const float origin[3], const float velocity[3])
 
 void TC_CombatThrow(int slot, int entity, int target, const float start[3], const float end[3])
 {
+#if defined TR_EMBEDDED_CAPACITY
+    int pairToken = g_TCCombat[slot].pairToken;
+#endif
     if (!TC_CombatRocksEnabled() || !TC_CombatClearShot(entity, target, start, end))
     {
         return;
@@ -609,24 +658,24 @@ void TC_CombatThrow(int slot, int entity, int target, const float start[3], cons
     int reference = EntIndexToEntRef(entity);
     AcceptEntityInput(entity, "DisableCollision");
 #if defined TR_EMBEDDED_CAPACITY
-    TR_BaitRockBeginReplicaLaunch(slot);
+    if (g_TCCombat[slot].pairToken == pairToken) g_TCCombat[slot].pairToken = 0;
+    TR_PairPush(pairToken, slot);
 #endif
     int rock = TC_CombatLaunchRock(origin, velocity);
+#if defined TR_EMBEDDED_CAPACITY
+    int launchedRef = TR_PairPop(pairToken, rock, origin);
+#else
+    int launchedRef = rock > 0 ? EntIndexToEntRef(rock) : 0;
+#endif
     if (EntRefToEntIndex(reference) == entity)
     {
         AcceptEntityInput(entity, "EnableCollision");
     }
-    if (rock > 0 && EntRefToEntIndex(reference) == entity && g_TCEntityRefs[slot] == reference)
+    if (rock > MaxClients && launchedRef && EntRefToEntIndex(launchedRef) == rock
+        && EntRefToEntIndex(reference) == entity && g_TCEntityRefs[slot] == reference)
     {
-        g_TCCombat[slot].launchedRockRef = EntIndexToEntRef(rock);
-        g_TCCombat[slot].launchedRockAt = GetEngineTime();
-#if defined TR_EMBEDDED_CAPACITY
-        TR_BaitRockReleased(slot, entity, rock, origin);
-#endif
+        TC_RecordFlight(slot, launchedRef);
     }
-#if defined TR_EMBEDDED_CAPACITY
-    TR_BaitRockEndReplicaLaunch(slot);
-#endif
 }
 
 float TC_CombatRockCycle(int slot, int entity)
@@ -678,6 +727,10 @@ void TC_CombatTickRock(int slot, int entity)
     }
     if (cycle < TC_ROCK_RELEASE_CYCLE) return;
 
+#if defined TR_EMBEDDED_CAPACITY
+    int pairToken = g_TCCombat[slot].pairToken;
+    g_TCCombat[slot].pairToken = 0;
+#endif
     // This edge is consumed once. A delayed retry would release from a different pose.
     g_TCCombat[slot].applied = true;
     g_TCCombat[slot].rockThrowGen = 0;
@@ -691,6 +744,7 @@ void TC_CombatTickRock(int slot, int entity)
     {
         TC_CombatRemoveHeldRock(slot);
 #if defined TR_EMBEDDED_CAPACITY
+        TR_PairDrop(pairToken);
         TR_BaitRockCancelReplicaWindup(slot);
 #endif
         g_TCCombat[slot].nextRock = GetGameTime() + 1.25;
@@ -730,22 +784,29 @@ void TC_CombatTickRock(int slot, int entity)
     int reference = EntIndexToEntRef(entity);
     AcceptEntityInput(entity, "DisableCollision");
 #if defined TR_EMBEDDED_CAPACITY
-    TR_BaitRockBeginReplicaLaunch(slot);
+    TR_PairPush(pairToken, slot);
 #endif
     int rock = TC_CombatLaunchRock(origin, velocity);
+#if defined TR_EMBEDDED_CAPACITY
+    int launchedRef = TR_PairPop(pairToken, rock, origin);
+#else
+    int launchedRef = rock > 0 ? EntIndexToEntRef(rock) : 0;
+#endif
     if (EntRefToEntIndex(reference) == entity)
     {
         AcceptEntityInput(entity, "EnableCollision");
-        if (rock != 0) g_TCCombat[slot].firstRockPending = false;
-        g_TCCombat[slot].nextRock = GetGameTime() + (rock != 0 ? GetRandomFloat(10.0, 16.0) : 1.25);
-    }
-    if (rock > 0 && EntRefToEntIndex(reference) == entity && g_TCEntityRefs[slot] == reference)
-    {
-        g_TCCombat[slot].launchedRockRef = EntIndexToEntRef(rock);
-        g_TCCombat[slot].launchedRockAt = GetEngineTime();
 #if defined TR_EMBEDDED_CAPACITY
-        TR_BaitRockReleased(slot, entity, rock, origin);
+        bool released = launchedRef != 0;
+#else
+        bool released = rock != 0;
 #endif
+        if (released) g_TCCombat[slot].firstRockPending = false;
+        g_TCCombat[slot].nextRock = GetGameTime() + (released ? GetRandomFloat(10.0, 16.0) : 1.25);
+    }
+    if (rock > MaxClients && launchedRef && EntRefToEntIndex(launchedRef) == rock
+        && EntRefToEntIndex(reference) == entity && g_TCEntityRefs[slot] == reference)
+    {
+        TC_RecordFlight(slot, launchedRef);
         float rockOrigin[3];
         GetEntPropVector(rock, Prop_Data, "m_vecAbsOrigin", rockOrigin);
         TC_CombatLogRock("补位投石离手：Tank实体 #%d rock=%d 目标userid=%d seq=%d cycle=%.3f 预期=%.3f 附件偏差=%.1f 出生偏差=%.1f",
@@ -756,9 +817,6 @@ void TC_CombatTickRock(int slot, int entity)
         TC_CombatLogRock("补位投石未确认：Tank实体 #%d rock=%d 目标userid=%d seq=%d cycle=%.3f",
             entity, -rock, targetUserid, sequence, cycle);
     }
-#if defined TR_EMBEDDED_CAPACITY
-    TR_BaitRockEndReplicaLaunch(slot);
-#endif
 }
 
 bool TC_CombatThink(int slot, int entity, int target, float now)
@@ -793,6 +851,8 @@ bool TC_CombatThink(int slot, int entity, int target, float now)
             TC_CombatRemoveHeldRock(slot);
             g_TCCombat[slot].rockThrowGen = 0;
 #if defined TR_EMBEDDED_CAPACITY
+            TR_PairDrop(g_TCCombat[slot].pairToken);
+            g_TCCombat[slot].pairToken = 0;
             TR_BaitRockCancelReplicaWindup(slot);
             TR_Glow_ClearReplicaTank(slot);
 #endif
@@ -835,6 +895,9 @@ bool TC_CombatThink(int slot, int entity, int target, float now)
                 }
                 else
                 {
+#if defined TR_EMBEDDED_CAPACITY
+                    int pendingToken = g_TCCombat[slot].pairToken;
+#endif
                     if (TC_IsLivingSurvivor(attackTarget))
                     {
                         float start[3], end[3];
@@ -843,6 +906,11 @@ bool TC_CombatThink(int slot, int entity, int target, float now)
                     }
                     g_TCCombat[slot].rockThrowGen = 0;
 #if defined TR_EMBEDDED_CAPACITY
+                    if (pendingToken == g_TCCombat[slot].pairToken)
+                    {
+                        TR_PairDrop(pendingToken);
+                        g_TCCombat[slot].pairToken = 0;
+                    }
                     TR_BaitRockCancelReplicaWindup(slot);
                     TR_Glow_ClearReplicaTank(slot);
 #endif
@@ -961,6 +1029,7 @@ bool TC_CombatThink(int slot, int entity, int target, float now)
             TC_CombatAnimate(slot, entity, TC_ANIM_ROCK);
         }
 #if defined TR_EMBEDDED_CAPACITY
+        g_TCCombat[slot].pairToken = TR_PairBeginReplica(slot, entity, target);
         TR_BaitRockReplicaWindup(slot, g_TCCombat[slot].attackTargetUid);
         g_TCCombat[slot].rockThrowGen = TR_Glow_AllocThrowGen();
         TR_Glow_UpdateReplicaTank(slot, entity, true, g_TCCombat[slot].attackTargetUid, g_TCCombat[slot].rockThrowGen);

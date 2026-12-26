@@ -1,5 +1,7 @@
 # 32 位基线
 
+> 历史研究记录。适用范围以文中构建和日期为限，当前版本见[手册](../README.md)。
+
 **当前唯一支持的平台。** 本文只记录事实，不含计划；计划见 [64 位兼容计划](64-bit-plan.md)。
 
 ## 1. 环境事实
@@ -7,7 +9,6 @@
 | 项 | 值 |
 |---|---|
 | 平台 | Windows **x86（32 位）** |
-| 安装路径 | `C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2\` |
 | 首选映像基址 | `0x10000000` |
 | 指针宽度 | 4 字节 |
 | 地址形式 | 静态 VA（如 `0x103e3860`），不是运行时地址 |
@@ -26,11 +27,11 @@
 | `left4dead2/pak01_dir.vpk` | 3,798,698 | `51cc2957bbc5fd545357fd6b8da0fd5c387243756cd6f82e067d5e256e48fcdd` |
 | `update/pak01_dir.vpk` | 859,687 | `47f31ef57a94f88463da8b2132a55cfed14bae127f35e4cfb68948e840ed8b52` |
 
-PatchVersion 声明 `2.2.4.3`。完整清单见 `indexes/artifacts.json`。2026-11-25 检测到 Steam `server.dll` 更新至 `6c543884961f87b8a86cebfc980eabc8501b63387397f1ee583d9e32cecc9950`（9,130,800 字节），经字节扫描核实 `gamedata/tankrun_firstrock.txt` 签名在新旧两构建中均唯一命中 1 处（1/1）。
+PatchVersion 声明 `2.2.4.3`。2026-11-25 检测到 Steam `server.dll` 更新至 `6c543884961f87b8a86cebfc980eabc8501b63387397f1ee583d9e32cecc9950`（9,130,800 字节），经字节扫描核实 `gamedata/tankrun_firstrock.txt` 签名在新旧两构建中均唯一命中 1 处（1/1）。
 
 ## 3. 32 位假设出现在哪些地方
 
-这些是**真正依赖 32 位的地方**，不是「可能有关」。
+下表列举首石与客户端容量等早期依赖。投石目标及接触观察还依赖指针宽度、指令和字段布局，团灭快进另查平台、构建 CRC、代码位置和全局槽。详见[数据与检查范围](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/reference/api/gamedata.md)。
 
 | # | 依赖点 | 位置 | 32 位下的具体表现 |
 |---|---|---|---|
@@ -49,23 +50,23 @@ PatchVersion 声明 `2.2.4.3`。完整清单见 `indexes/artifacts.json`。2026-
 |---|---|---|
 | 客户端槽位 | 31（32 有崩溃风险） | L4DToolZ 上游 + 项目实测 |
 | 槽位 33 崩溃 | `UpdatePlayerName with bogus slot` | 同构建 `client.dll` 指令 |
-| 参数表容量 | 112 项（当前已注册 92 项） | `TR_PARAM_MAX` |
+| 参数表容量 | 112 项（当前已注册 96 项） | `TR_PARAM_MAX` |
 | 服务器单进程可用内存 | 32 位地址空间 | 平台限制 |
 
 ## 5. 32 位下的验证状态
 
 | 项 | 状态 |
 |---|---|
-| 100 tick 行为 | 有实服/本地样本 |
+| 100 tick 行为 | 旧版有实服和本地样本，候选版实服待验 |
 | 128 tick 行为 | **未验证** |
 | 8 个真实 Steam 客户端 | **未验证** |
-| 32 槽 | **未实测** |
-| Linux 服务器 | **未测试**（按代码推断：detour 不安装，其余功能可用） |
+| 32 槽 | 仅验证过无玩家端的隔离专服及原生 AI。普通客户端接入安全性仍未验证，建议不超过 31 |
+| Linux 服务器 | 仅有[离线样本核验试点](linux-sample.md)，全部运行行为待证 |
 | 客户端画面层 | **无采样数据** |
 
 ## 6. 相关文档
 
 - [64 位兼容计划](64-bit-plan.md) —— 计划，不是结论
-- [版本表](../reference/versions.md) —— 版本与产物哈希
-- [gamedata](../reference/api/gamedata.md) —— 唯一原生签名的细节
-- [容量与席位](../user-guide/capacity-and-seats.md) —— 槽位预算
+- [版本表](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/reference/versions.md) —— 版本与产物哈希
+- [gamedata](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/reference/api/gamedata.md) 说明三份数据各自的适用范围。
+- [容量与席位](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/user-guide/capacity-and-seats.md) —— 槽位预算

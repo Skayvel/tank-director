@@ -1,0 +1,15 @@
+{
+  "LICENSE.txt": "98fe1b07f3f65b98ddbee6e3af2c8ecedf5c75fe073fd41401a9f79a3206859b",
+  "loader/gamedll.cpp": "45d20089368c115c2fac704cc671a8e1acf079b997fe894fdaf34c7bee84340d",
+  "loader/gamedll.h": "b3b369944f3e575aa2786fa9b89ea05b37d51cccbcfa1896105ac4670d44b9ba",
+  "loader/loader.cpp": "a733c5db9d28734a00f13df707340b26ff01e95d0eb876a39fdde73c4143ae85",
+  "loader/loader.h": "f961a869a2df82ffad2b39280ab4d5f524c210b7cbe927867ab2117490cdf1f5",
+  "loader/loader_bridge.h": "bc3de88933b31050d073f589918fa5754840734ccf8e8e861b562650f9a84ad0",
+  "loader/serverplugin.cpp": "ddc3dc2b216108c7a8545f4fd0a3b690998dc87855889bdea36c07820902cfd4",
+  "loader/serverplugin.h": "916796e197965e3c7793b623dbfa718280c04ecad05e5d0f6c52d42ecf880cd6",
+  "loader/utility.cpp": "a8afd0aa601aa9ac71afb8246d0d9d9e5528f3184316f7f75d0e4c33d90a115d",
+  "loader/utility.h": "29caf57bbbbff9ed3270d498d0fa0aa8b9294cc39083c6d04cb986690ed41551",
+  "public/metamod_version.h": "a496445b2bb5afadf16f4a1bd1d21dce8dbfd69f887317461bd1120a5b37826d",
+  "versionlib/versionlib.cpp": "af06d1473eaf71639972289eb4c2c203fa1de333cebc83ab60e639eef6ba59dc",
+  "versionlib/versionlib.h": "f5f358b65a20ff7f21810f94524ce319e714c4fffef2a420f6332c002cba5e5c"
+}

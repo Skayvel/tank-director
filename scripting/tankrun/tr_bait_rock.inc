@@ -1,35 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Tank Director contributors
 
-// Tank Run v2.3.3 骗饼极速处死层（Bait-Rock Fast-Slay — 物理不可逆越界/碎裂双判据 + 全通道 OR 命中否决 + 0-tick 防倒挂）
-// 精确规则：
-//   - 仅限 Tank Run 合作模式生效，默认关闭（tankrun_bait_rock_slay = 0）
-//   - 覆盖原版 AI Tank（复用 ThrowRockHelper +0x34 / OnContact 只读兼容守卫，与描边开关完全解耦）
-//     与容量补位 Tank（读取已提交 attackTargetUid 与实际发射石头 EntRef）
-//   - 原版构建/目标读取不可靠时仅关闭原版路径并清晰说明，绝不猜测最近玩家、准星或 ChooseVictim
-//   - 确认本次石头真实离手时锁定候选：仅当原锁定者是存活真人生还者且离手瞬间 3D 碰撞体边缘距在 0.0..64.0u 内
-//   - 彻底废除前向弹道包络猜测（旧判据 A），仅允许以下两路 100% 物理不可逆未命中判据触发骗饼处死（幂等仅处死一次）：
-//     * 判据 1（真实完全越界且背离远离 · 脱离 ProximityThink 捕获球 · 连续 3 ticks 稳定确认）：
-//       1) 已真实飞行 >= 2 ticks（tick >= releaseTick + 2）且无待决接触（preTouchTick == 0）；
-//       2) 相对与绝对速度严格远离态：rel = R - C_s, relVel = V_r - V_s，满足 rel·relVel > 0、rel_2D·relVel_2D > 0、
-//          rel·V_r > 0 且 rel_2D·V_r2D > 0；当前点与本帧位移线段 [prevPos, R] 完全脱离引擎 ProximityThink 邻近捕获球
-//          （Dist(R, C_s) > effProxRadius + 12.0，线段距 > effProxRadius + 4.0，合作默认 effProxRadius = 75.0u）；
-//          且按石头满膨胀最大半宽 16.0u 计算与生还者真实 AABB 的 3D 边缘净距 >= 24.0u；
-//       3) 沿水平单位向量 dir2D（speed2D > 380.0 u/s 且 speed2D > survChaseSpeed + 60.0），
-//          石头满膨胀后沿完全越过生还者 AABB 最前沿外加 24.0u 裕量：
-//          proj = (R_2D - P_2D)·dir2D > survHalfProj + 16.0*(|dirX| + |dirY|) + 24.0；
-//       4) 连续 3 个服务器 ticks（overshootTicks >= 3）稳定满足上述全部条件，且全程未命中任何生还者（真人与 Bot）。
-//     * 判据 2（真实 OnDetonate 销毁确认未命中兜底）：
-//       石头在越界前撞地/撞墙/撞碎触发 OnDetonate，待次帧及实体销毁确认窗口内全部接触、伤害、事件与击飞属性结算完毕，
-//       确认从未命中原锁定目标或任何在场生还者（真人与生还者 Bot）后再执行处死。
-//   - 全通道 OR 命中否决（Hit Veto，覆盖全体 team==2 生还者）+ Pre 阶段提前建档 + 0-tick 早到命中缓冲：
-//     * L4D_TankRock_OnRelease Pre（及补位 L4D_TankRockPrj 发射前）提前锚定 rockRef 并抓拍全场击飞计时器快照；
-//     * g_EarlyRockHits[32] 环形缓冲保留近期 <= 0.50s 命中记录，即使同帧早于 TR_BaitRockReleased 入队亦立即检出置 hitTarget=true；
-//     * 通道 1（CTankRock::BounceTouch Pre/Post/PostHandled 击飞实证、机枪手重定向与生还者同栈引爆实证，严辨安全屋防穿门假碰）、
-//       通道 2（SDKHook_OnTakeDamage Pre / Alive / Post）、
-//       通道 3（player_hurt / player_incapacitated / player_death 且 weapon == "tank_rock"）、
-//       通道 4（接触/引爆/0-tick 活跃窗口监测 m_knockdownReason == 2 且 m_knockdownTimer 刷新）
-//       任一命中原锁定目标或任何一名在场生还者（含生还者 Bot），立即置 hitTarget = true，绝不处死该 Tank 并当微秒解锁禁拳。
+// Original-target rule. A real hit from this exact stone on its frozen
+// target wins, including zero damage knockdown and same-touch detonation.
+// No in-flight verdict. A miss requires detonation AND physical disappearance
+// followed by a callback grace window. Loss of identity is a cancellation.
 
 #if defined _tankrun_bait_rock_included
  #endinput
@@ -39,19 +14,6 @@
 #define TR_BAIT_ROCK_MAX_EDGE_DIST          64.0
 #define TR_BAIT_ROCK_DESTROY_GRACE_TICKS    2
 
-#define TR_BAIT_ROCK_MAX_HALF_WIDTH         16.0
-#define TR_BAIT_ROCK_OVERSHOOT_MIN_TICKS    2
-#define TR_BAIT_ROCK_OVERSHOOT_MIN_SPD2D    380.0
-#define TR_BAIT_ROCK_OVERSHOOT_CHASE_GAP    60.0
-#define TR_BAIT_ROCK_OVERSHOOT_MIN_EDGE3D   24.0
-#define TR_BAIT_ROCK_OVERSHOOT_MARGIN       24.0
-#define TR_BAIT_ROCK_OVERSHOOT_TICKS_REQ    3
-
-#define TR_BAIT_ROCK_DEFAULT_PROX_RADIUS    100.0
-#define TR_BAIT_ROCK_COOP_PROX_SCALE        0.75
-#define TR_BAIT_ROCK_PROX_MARGIN            12.0
-#define TR_BAIT_ROCK_SEG_PROX_MARGIN        4.0
-
 #define TR_BAIT_ROCK_KNOCKDOWN_REASON_ROCK  2
 #define TR_BAIT_ROCK_KNOCKDOWN_MAX_DIST     192.0
 
@@ -60,13 +22,8 @@
 #define TR_BAIT_ROCK_EARLY_DET_MAX          8
 #define TR_BAIT_ROCK_STACK_MAX              8
 
-#define TR_BAIT_ROCK_DEFER_KICK_MAX         64
+#define TR_BAIT_ROCK_DEFER_KICK_MAX         2048
 #define TR_BAIT_ROCK_DEFER_KICK_TTL         5.0
-
-#define TR_BAIT_ROCK_SLAY_NONE              0
-#define TR_BAIT_ROCK_SLAY_ENVELOPE          1   // 兼容保留编号（v2.3.3 已彻底废除前向预测，恒为 0）
-#define TR_BAIT_ROCK_SLAY_OVERSHOOT         2   // 判据 1：真实完全越界且背离远离连续 3 ticks
-#define TR_BAIT_ROCK_SLAY_DETONATE          3   // 判据 2：真实 OnDetonate 销毁确认未命中兜底
 
 enum struct TR_RockIntent
 {
@@ -75,7 +32,15 @@ enum struct TR_RockIntent
     int targetUid;
     int targetLife;
     int preRockRef;
+    int throwerUid;
     float observedAt;
+    int releaseTick;
+    float releaseTime;
+    float releaseEngineTime;
+    float distance;
+    bool earlyTarget;
+    bool disputed;
+    bool targetWasIncap;
 }
 
 enum struct TR_EarlyRockHit
@@ -120,8 +85,13 @@ enum struct TR_BaitRock
     int detonateTick;
     bool destroyed;
     int preTouchTick;
-    int overshootTicks;
-    int lastEvalTick;
+    int tankEpoch;
+    int tankSerial;
+    int terminalTick;
+    int requestedAt;
+    int tries;
+    bool disputed;
+    bool hitOther;
     bool hasLastPos;
     float lastRockPos[3];
     float initKnockStamp[MAXPLAYERS + 1];
@@ -129,18 +99,15 @@ enum struct TR_BaitRock
 
 enum struct TR_DeferredTankKick
 {
-    bool active;
     int userid;
     int rockRef;
     float expireTime;
 }
 
 ArrayList g_BaitRocks;
-ConVar g_cvBaitRockRadius;
 float g_fBaitRockLastFrameGameTime;
 TR_RockIntent g_NativeRockIntent[MAXPLAYERS + 1];
 TR_RockIntent g_ReplicaRockIntent[TR_BAIT_REPLICA_SLOTS];
-int g_RockClientLife[MAXPLAYERS + 1];
 int g_iBaitRockPunchBlockLogGen[MAXPLAYERS + 1];
 int g_RockRoundGen;
 int g_RockThrowGen;
@@ -151,10 +118,10 @@ int g_iEarlyRockHitCursor;
 TR_EarlyRockDetonate g_EarlyRockDetonates[TR_BAIT_ROCK_EARLY_DET_MAX];
 int g_iEarlyRockDetCursor;
 
-int g_iActiveReplicaLaunchSlot = -1;
-int g_iPreReleaseRockRef = INVALID_ENT_REFERENCE;
-bool g_bPreReleaseKnockCaptured;
-float g_fPreReleaseKnockStamp[MAXPLAYERS + 1];
+// Native release frames and replica launch frames have disjoint indices.
+#define TR_RELEASE_DEPTH 16
+TR_RockIntent g_ReleaseIntent[TR_RELEASE_DEPTH * 2];
+float g_ReleaseKnock[TR_RELEASE_DEPTH * 2][MAXPLAYERS + 1];
 
 // BounceTouch 与 OnTakeDamage 同步调用栈上下文（支持嵌套，防多石并发串台）
 int g_iBounceStackDepth;
@@ -165,9 +132,11 @@ float g_fBounceStackPreKnock[TR_BAIT_ROCK_STACK_MAX];
 int g_iBounceStackGunOperator[TR_BAIT_ROCK_STACK_MAX];
 float g_fBouncePropPreKnock[MAXPLAYERS + 1];
 
-int g_iActiveDamageRockRef = INVALID_ENT_REFERENCE;
-int g_iActiveDamageVictim;
-int g_iActiveDamageTick;
+int g_BaitDamageDepth;
+int g_BaitDamageRef[TR_BAIT_ROCK_STACK_MAX];
+int g_BaitDamageIndex[TR_BAIT_ROCK_STACK_MAX];
+int g_BaitDamageVictim[TR_BAIT_ROCK_STACK_MAX];
+int g_BaitDamageTick[TR_BAIT_ROCK_STACK_MAX];
 
 // 记录最近一次在 BounceTouch 同步栈内明确由某颗特定 rockRef 造成的击飞时间戳，防远端无关石在帧轮询串台
 int g_iLastClaimedKnockRockRef[MAXPLAYERS + 1];
@@ -182,8 +151,21 @@ int g_iStatBaitRockSlaysNative;
 int g_iStatBaitRockSlaysReplica;
 int g_iStatBaitRockBlockedHit;
 int g_iStatBaitRockCancelled;
-int g_iStatBaitRockSlayEnvelope;
-int g_iStatBaitRockSlayOvershoot;
+int g_iStatBaitRockUnknown;
+int g_iStatBaitRockTimeout;
+int g_iStatBaitRockDeleted;
+int g_iStatBaitRockNoEnd;
+int g_iStatBaitRockOther;
+int g_iStatBaitRockVerdicts;
+int g_iStatBaitRockRequests;
+int g_iStatBaitRockUnconfirmed;
+int g_iStatBaitRockRejected;
+int g_iStatBaitRockInvalid;
+int g_BaitRequest[MAXPLAYERS + 1];
+int g_BaitRemovedRef[TR_BAIT_REPLICA_SLOTS];
+int g_BaitRemovedTick[TR_BAIT_REPLICA_SLOTS];
+bool g_BaitSettling;
+int g_BaitSettlementTick;
 int g_iStatBaitRockSlayDetonate;
 int g_iStatBaitRockDeferredKicks;
 int g_iStatBaitRockPunchBlocked;
@@ -195,43 +177,12 @@ bool TR_BaitRockEnabled()
         && !g_bRoundEnded && !g_bMapEnding && TR_IsTankRunCoop();
 }
 
-float TR_BaitRockEffectiveProxRadius()
-{
-    float raw = (g_cvBaitRockRadius != null && g_cvBaitRockRadius.FloatValue > 0.0)
-        ? g_cvBaitRockRadius.FloatValue : TR_BAIT_ROCK_DEFAULT_PROX_RADIUS;
-    return TR_IsTankRunCoop() ? (raw * TR_BAIT_ROCK_COOP_PROX_SCALE) : raw;
-}
-
-float TR_PointToSegmentDist3D(const float pt[3], const float segA[3], const float segB[3])
-{
-    float abX = segB[0] - segA[0];
-    float abY = segB[1] - segA[1];
-    float abZ = segB[2] - segA[2];
-    float abLenSq = abX * abX + abY * abY + abZ * abZ;
-    if (abLenSq <= 0.000001)
-    {
-        return GetVectorDistance(pt, segB);
-    }
-    float apX = pt[0] - segA[0];
-    float apY = pt[1] - segA[1];
-    float apZ = pt[2] - segA[2];
-    float t = (apX * abX + apY * abY + apZ * abZ) / abLenSq;
-    if (t < 0.0) t = 0.0;
-    else if (t > 1.0) t = 1.0;
-    float closePt[3];
-    closePt[0] = segA[0] + t * abX;
-    closePt[1] = segA[1] + t * abY;
-    closePt[2] = segA[2] + t * abZ;
-    return GetVectorDistance(pt, closePt);
-}
-
 // 离手入队资格：要求原锁定目标在离手瞬间为存活真人生还者
 bool TR_BaitRockHuman(int client)
 {
     return TR_IsSurvivor(client) && !IsFakeClient(client);
 }
 
-// 命中否决（Hit Veto）保护范围：全体生还者阵营成员（含真人与生还者 Bot，不要求受击后仍存活，覆盖死门秒杀或击倒瞬间）
 bool TR_BaitRockIsSurvivorTeamClient(int client)
 {
     return client >= 1 && client <= MaxClients && IsClientInGame(client) && GetClientTeam(client) == 2;
@@ -239,16 +190,8 @@ bool TR_BaitRockIsSurvivorTeamClient(int client)
 
 bool TR_BaitRockIsProtectedVictim(const TR_BaitRock shot, int victim)
 {
-    if (victim < 1 || victim > MaxClients || !IsClientInGame(victim))
-    {
-        return false;
-    }
-    if (TR_BaitRockIsSurvivorTeamClient(victim))
-    {
-        return true;
-    }
-    int uid = GetClientUserId(victim);
-    return uid > 0 && uid == shot.targetUid;
+    return TR_BaitRockIsSurvivorTeamClient(victim)
+        && GetClientUserId(victim) == shot.targetUid && g_RockClientLife[victim] == shot.targetLife;
 }
 
 bool TR_BaitRockIsTankRockEntity(int entity)
@@ -318,8 +261,8 @@ void TR_BaitRockGetStats(int &candNative, int &candReplica, int &slayNative, int
 
 void TR_BaitRockGetFastStats(int &slayEnv, int &slayOver, int &slayDet, int &deferTotal, int &punchBlocked)
 {
-    slayEnv = g_iStatBaitRockSlayEnvelope;
-    slayOver = g_iStatBaitRockSlayOvershoot;
+    slayEnv = 0;
+    slayOver = 0;
     slayDet = g_iStatBaitRockSlayDetonate;
     deferTotal = g_iStatBaitRockDeferredKicks;
     punchBlocked = g_iStatBaitRockPunchBlocked;
@@ -376,13 +319,8 @@ void TR_BaitRockClearEarlyBuffers()
     }
     g_iEarlyRockDetCursor = 0;
 
-    g_iActiveReplicaLaunchSlot = -1;
-    g_iPreReleaseRockRef = INVALID_ENT_REFERENCE;
-    g_bPreReleaseKnockCaptured = false;
     g_iBounceStackDepth = 0;
-    g_iActiveDamageRockRef = INVALID_ENT_REFERENCE;
-    g_iActiveDamageVictim = 0;
-    g_iActiveDamageTick = 0;
+    g_BaitDamageDepth = 0;
 
     for (int i = 1; i <= MAXPLAYERS; i++)
     {
@@ -397,9 +335,14 @@ void TR_BaitRockRecordEarlyHit(int rockRef, int throwerUid, int replicaSlot, int
     {
         return;
     }
-    if ((rockRef == 0 || rockRef == INVALID_ENT_REFERENCE) && throwerUid <= 0 && replicaSlot < 0)
+    if (!rockRef || rockRef == INVALID_ENT_REFERENCE) return;
+    // Pin target hits in their own release frame, independently of ring
+    // pressure, another victim in the same stack or a delayed motion sample.
+    if (TR_ReleaseInProgress(rockRef))
     {
-        return;
+        for (int d = 0; d < sizeof(g_ReleaseIntent); d++)
+            if (g_ReleaseIntent[d].preRockRef == rockRef && g_ReleaseIntent[d].targetUid == victimUid)
+                g_ReleaseIntent[d].earlyTarget = true;
     }
     float engNow = GetEngineTime();
     int tick = GetGameTickCount();
@@ -440,56 +383,15 @@ void TR_BaitRockRecordEarlyHit(int rockRef, int throwerUid, int replicaSlot, int
     strcopy(g_EarlyRockHits[idx].source, sizeof(g_EarlyRockHits[].source), source);
 }
 
-bool TR_BaitRockCheckEarlyHit(int rockRef, int throwerUid, int replicaSlot, int releaseTick, int &outVictimUid, char[] outSource, int sourceLen)
+bool TR_BaitRockCheckEarlyHit(int rockRef, int targetUid)
 {
-    outVictimUid = 0;
-    if (sourceLen > 0) outSource[0] = '\0';
-    float engNow = GetEngineTime();
-
+    float now = GetEngineTime();
     for (int i = 0; i < TR_BAIT_ROCK_EARLY_HIT_MAX; i++)
     {
-        if (!g_EarlyRockHits[i].active)
-        {
-            continue;
-        }
-        if ((engNow - g_EarlyRockHits[i].engineTime) > TR_BAIT_ROCK_EARLY_HIT_TTL)
-        {
-            g_EarlyRockHits[i].active = false;
-            continue;
-        }
-        bool matched = false;
-        if (rockRef != 0 && rockRef != INVALID_ENT_REFERENCE && g_EarlyRockHits[i].rockRef == rockRef)
-        {
-            matched = true;
-        }
-        else if ((g_EarlyRockHits[i].rockRef == 0 || g_EarlyRockHits[i].rockRef == INVALID_ENT_REFERENCE)
-            && g_EarlyRockHits[i].hitTick == releaseTick)
-        {
-            if (replicaSlot < 0 && throwerUid > 0 && g_EarlyRockHits[i].throwerUid == throwerUid)
-            {
-                matched = true;
-            }
-            else if (replicaSlot >= 0 && g_EarlyRockHits[i].replicaSlot == replicaSlot)
-            {
-                matched = true;
-            }
-        }
-
-        if (!matched)
-        {
-            continue;
-        }
-        int victim = GetClientOfUserId(g_EarlyRockHits[i].victimUid);
-        // 允许受害者在 0-tick 已被死门秒杀（此时仍属于生还者阵营 team == 2，含真人与 Bot）
-        if (TR_BaitRockIsSurvivorTeamClient(victim))
-        {
-            outVictimUid = g_EarlyRockHits[i].victimUid;
-            if (sourceLen > 0)
-            {
-                strcopy(outSource, sourceLen, g_EarlyRockHits[i].source);
-            }
+        if (g_EarlyRockHits[i].active && g_EarlyRockHits[i].rockRef == rockRef
+            && g_EarlyRockHits[i].victimUid == targetUid
+            && now - g_EarlyRockHits[i].engineTime <= TR_BAIT_ROCK_EARLY_HIT_TTL)
             return true;
-        }
     }
     return false;
 }
@@ -540,10 +442,9 @@ bool TR_BaitRockConsumeEarlyDetonate(int rockRef, int &outDetTick)
 
 int TR_BaitRockPeekActiveDamageRockRef(int victim)
 {
-    if (victim >= 1 && g_iActiveDamageVictim == victim && g_iActiveDamageTick == GetGameTickCount())
-    {
-        return g_iActiveDamageRockRef;
-    }
+    int d = g_BaitDamageDepth - 1;
+    if (d >= 0 && d < TR_BAIT_ROCK_STACK_MAX && g_BaitDamageVictim[d] == victim
+        && g_BaitDamageTick[d] == GetGameTickCount()) return g_BaitDamageRef[d];
     return INVALID_ENT_REFERENCE;
 }
 
@@ -554,342 +455,12 @@ int TR_BaitRockPeekActiveBounceRockRef()
         return INVALID_ENT_REFERENCE;
     }
     int top = g_iBounceStackDepth - 1;
-    if (top >= TR_BAIT_ROCK_STACK_MAX) top = TR_BAIT_ROCK_STACK_MAX - 1;
+    if (top >= TR_BAIT_ROCK_STACK_MAX) return INVALID_ENT_REFERENCE;
     return g_iBounceStackRockRef[top];
 }
 
 // ---------------------------------------------------------------- 延迟快踢登记表（保护提前处死原版 AI Tank 的在飞原石伤害）
-void TR_BaitRockClearAllDeferredKicks()
-{
-    for (int i = 0; i < TR_BAIT_ROCK_DEFER_KICK_MAX; i++)
-    {
-        g_DeferredTankKicks[i].active = false;
-        g_DeferredTankKicks[i].userid = 0;
-        g_DeferredTankKicks[i].rockRef = 0;
-        g_DeferredTankKicks[i].expireTime = 0.0;
-    }
-    g_iDeferredTankKickCount = 0;
-}
-
-void TR_BaitRockClearDeferredKickForUser(int userid)
-{
-    if (userid <= 0 || g_iDeferredTankKickCount <= 0)
-    {
-        return;
-    }
-    for (int i = 0; i < TR_BAIT_ROCK_DEFER_KICK_MAX; i++)
-    {
-        if (g_DeferredTankKicks[i].active && g_DeferredTankKicks[i].userid == userid)
-        {
-            g_DeferredTankKicks[i].active = false;
-            g_DeferredTankKicks[i].userid = 0;
-            g_DeferredTankKicks[i].rockRef = 0;
-            g_DeferredTankKicks[i].expireTime = 0.0;
-            if (g_iDeferredTankKickCount > 0)
-            {
-                g_iDeferredTankKickCount--;
-            }
-        }
-    }
-}
-
-void TR_BaitRockFlushAllDeferredKicksImmediate()
-{
-    if (g_iDeferredTankKickCount <= 0)
-    {
-        return;
-    }
-    int uids[MAXPLAYERS + 1];
-    int uidCount = 0;
-    for (int i = 0; i < TR_BAIT_ROCK_DEFER_KICK_MAX; i++)
-    {
-        if (!g_DeferredTankKicks[i].active)
-        {
-            continue;
-        }
-        int uid = g_DeferredTankKicks[i].userid;
-        bool seen = false;
-        for (int k = 0; k < uidCount; k++)
-        {
-            if (uids[k] == uid)
-            {
-                seen = true;
-                break;
-            }
-        }
-        if (!seen && uid > 0 && uidCount < sizeof(uids))
-        {
-            uids[uidCount++] = uid;
-        }
-    }
-    TR_BaitRockClearAllDeferredKicks();
-    if (!TR_IsMapRunning())
-    {
-        return;
-    }
-    for (int k = 0; k < uidCount; k++)
-    {
-        int client = GetClientOfUserId(uids[k]);
-        if (client > 0 && IsClientInGame(client) && IsFakeClient(client) && !IsPlayerAlive(client)
-            && GetClientTeam(client) == 3 && GetEntProp(client, Prop_Send, "m_zombieClass") == 8
-            && !IsClientInKickQueue(client))
-        {
-            KickClient(client, "Tank Run: flushing deferred AI Tank slot on unload");
-        }
-    }
-}
-
-bool TR_BaitRockHasDeferredKick(int userid)
-{
-    if (userid <= 0 || g_iDeferredTankKickCount <= 0)
-    {
-        return false;
-    }
-    float now = GetGameTime();
-    for (int i = 0; i < TR_BAIT_ROCK_DEFER_KICK_MAX; i++)
-    {
-        if (!g_DeferredTankKicks[i].active || g_DeferredTankKicks[i].userid != userid)
-        {
-            continue;
-        }
-        if (now >= g_DeferredTankKicks[i].expireTime)
-        {
-            continue;
-        }
-        int rockEnt = EntRefToEntIndex(g_DeferredTankKicks[i].rockRef);
-        if (rockEnt > MaxClients && IsValidEntity(rockEnt))
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool TR_BaitRockHasAnyDeferredKickSlot()
-{
-    if (g_iDeferredTankKickCount <= 0)
-    {
-        return false;
-    }
-    for (int i = 1; i <= MaxClients; i++)
-    {
-        if (IsClientInGame(i) && IsFakeClient(i) && !IsPlayerAlive(i)
-            && GetClientTeam(i) == 3 && GetEntProp(i, Prop_Send, "m_zombieClass") == 8
-            && !IsClientInKickQueue(i) && TR_BaitRockHasDeferredKick(GetClientUserId(i)))
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-void TR_BaitRockAddDeferredKick(int userid, int rockRef, float expireTime)
-{
-    if (userid <= 0 || rockRef == 0 || rockRef == INVALID_ENT_REFERENCE)
-    {
-        return;
-    }
-    int rockEnt = EntRefToEntIndex(rockRef);
-    if (rockEnt <= MaxClients || !IsValidEntity(rockEnt))
-    {
-        return;
-    }
-
-    int freeSlot = -1;
-    int staleSlot = -1;
-    int oldestSlot = 0;
-    float now = GetGameTime();
-
-    for (int i = 0; i < TR_BAIT_ROCK_DEFER_KICK_MAX; i++)
-    {
-        if (!g_DeferredTankKicks[i].active)
-        {
-            if (freeSlot < 0)
-            {
-                freeSlot = i;
-            }
-            continue;
-        }
-        if (g_DeferredTankKicks[i].userid == userid && g_DeferredTankKicks[i].rockRef == rockRef)
-        {
-            if (expireTime > g_DeferredTankKicks[i].expireTime)
-            {
-                g_DeferredTankKicks[i].expireTime = expireTime;
-            }
-            return;
-        }
-        int ent = EntRefToEntIndex(g_DeferredTankKicks[i].rockRef);
-        if (staleSlot < 0 && (now >= g_DeferredTankKicks[i].expireTime || ent <= MaxClients || !IsValidEntity(ent)))
-        {
-            staleSlot = i;
-        }
-        if (g_DeferredTankKicks[i].expireTime < g_DeferredTankKicks[oldestSlot].expireTime)
-        {
-            oldestSlot = i;
-        }
-    }
-
-    int chosenSlot = freeSlot >= 0 ? freeSlot : (staleSlot >= 0 ? staleSlot : oldestSlot);
-    int oldUid = g_DeferredTankKicks[chosenSlot].active ? g_DeferredTankKicks[chosenSlot].userid : 0;
-    if (!g_DeferredTankKicks[chosenSlot].active)
-    {
-        g_iDeferredTankKickCount++;
-    }
-    g_DeferredTankKicks[chosenSlot].active = true;
-    g_DeferredTankKicks[chosenSlot].userid = userid;
-    g_DeferredTankKicks[chosenSlot].rockRef = rockRef;
-    g_DeferredTankKicks[chosenSlot].expireTime = expireTime;
-    g_iStatBaitRockDeferredKicks++;
-
-    if (oldUid > 0 && !TR_BaitRockHasDeferredKick(oldUid))
-    {
-        RequestFrame(TR_KickRetiredTankFrame, oldUid);
-    }
-}
-
-void TR_BaitRockOnRockFinished(int rock, const char[] source)
-{
-    if (g_iDeferredTankKickCount <= 0 || rock <= MaxClients)
-    {
-        return;
-    }
-    int ref = EntIndexToEntRef(rock);
-    int releaseUids[MAXPLAYERS + 1];
-    int releaseCount = 0;
-
-    for (int i = 0; i < TR_BAIT_ROCK_DEFER_KICK_MAX; i++)
-    {
-        if (!g_DeferredTankKicks[i].active || g_DeferredTankKicks[i].rockRef != ref)
-        {
-            continue;
-        }
-        int uid = g_DeferredTankKicks[i].userid;
-        g_DeferredTankKicks[i].active = false;
-        g_DeferredTankKicks[i].userid = 0;
-        g_DeferredTankKicks[i].rockRef = 0;
-        g_DeferredTankKicks[i].expireTime = 0.0;
-        if (g_iDeferredTankKickCount > 0)
-        {
-            g_iDeferredTankKickCount--;
-        }
-
-        bool seen = false;
-        for (int k = 0; k < releaseCount; k++)
-        {
-            if (releaseUids[k] == uid)
-            {
-                seen = true;
-                break;
-            }
-        }
-        if (!seen && uid > 0 && releaseCount < sizeof(releaseUids))
-        {
-            releaseUids[releaseCount++] = uid;
-        }
-    }
-
-    for (int k = 0; k < releaseCount; k++)
-    {
-        int uid = releaseUids[k];
-        if (!TR_BaitRockHasDeferredKick(uid))
-        {
-            TR_BaitRockClearDeferredKickForUser(uid);
-            int client = GetClientOfUserId(uid);
-            if (client > 0 && IsClientInGame(client) && IsFakeClient(client) && !IsPlayerAlive(client))
-            {
-                TR_LogEvent("骗饼延迟快踢到期释放（%s）：Tank#%d userid=%d rockRef=%d", source, client, uid, ref);
-                RequestFrame(TR_KickRetiredTankFrame, uid);
-            }
-        }
-    }
-}
-
-void TR_BaitRockPollDeferredKicks()
-{
-    if (g_iDeferredTankKickCount <= 0)
-    {
-        return;
-    }
-    float now = GetGameTime();
-    int releaseUids[MAXPLAYERS + 1];
-    bool releaseTimedOut[MAXPLAYERS + 1];
-    int releaseCount = 0;
-
-    for (int i = 0; i < TR_BAIT_ROCK_DEFER_KICK_MAX; i++)
-    {
-        if (!g_DeferredTankKicks[i].active)
-        {
-            continue;
-        }
-        int uid = g_DeferredTankKicks[i].userid;
-        int client = uid > 0 ? GetClientOfUserId(uid) : 0;
-        if (client <= 0 || !IsClientConnected(client) || IsPlayerAlive(client))
-        {
-            g_DeferredTankKicks[i].active = false;
-            g_DeferredTankKicks[i].userid = 0;
-            g_DeferredTankKicks[i].rockRef = 0;
-            g_DeferredTankKicks[i].expireTime = 0.0;
-            if (g_iDeferredTankKickCount > 0)
-            {
-                g_iDeferredTankKickCount--;
-            }
-            continue;
-        }
-
-        bool timedOut = (now >= g_DeferredTankKicks[i].expireTime);
-        int rockEnt = EntRefToEntIndex(g_DeferredTankKicks[i].rockRef);
-        bool rockGone = (rockEnt <= MaxClients || !IsValidEntity(rockEnt));
-        if (!timedOut && !rockGone)
-        {
-            continue;
-        }
-
-        g_DeferredTankKicks[i].active = false;
-        g_DeferredTankKicks[i].userid = 0;
-        g_DeferredTankKicks[i].rockRef = 0;
-        g_DeferredTankKicks[i].expireTime = 0.0;
-        if (g_iDeferredTankKickCount > 0)
-        {
-            g_iDeferredTankKickCount--;
-        }
-
-        bool seen = false;
-        for (int k = 0; k < releaseCount; k++)
-        {
-            if (releaseUids[k] == uid)
-            {
-                if (timedOut)
-                {
-                    releaseTimedOut[k] = true;
-                }
-                seen = true;
-                break;
-            }
-        }
-        if (!seen && releaseCount < sizeof(releaseUids))
-        {
-            releaseUids[releaseCount] = uid;
-            releaseTimedOut[releaseCount] = timedOut;
-            releaseCount++;
-        }
-    }
-
-    for (int k = 0; k < releaseCount; k++)
-    {
-        int uid = releaseUids[k];
-        if (!TR_BaitRockHasDeferredKick(uid))
-        {
-            TR_BaitRockClearDeferredKickForUser(uid);
-            int client = GetClientOfUserId(uid);
-            if (client > 0 && IsClientInGame(client) && IsFakeClient(client) && !IsPlayerAlive(client))
-            {
-                TR_LogEvent("骗饼延迟快踢轮询释放（%s）：Tank#%d userid=%d",
-                    releaseTimedOut[k] ? "5.0s超时兜底" : "原石已销毁", client, uid);
-                RequestFrame(TR_KickRetiredTankFrame, uid);
-            }
-        }
-    }
-}
+#include "tr_retirement.inc"
 
 // ---------------------------------------------------------------- 状态重置与生命周期事件
 void TR_BaitRockReset()
@@ -904,11 +475,14 @@ void TR_BaitRockReset()
     TR_RockIntent empty;
     for (int i = 1; i <= MAXPLAYERS; i++)
     {
+        g_BaitRequest[i] = 0;
         g_NativeRockIntent[i] = empty;
         g_iBaitRockPunchBlockLogGen[i] = 0;
     }
+    for (int i = 0; i < sizeof(g_ReleaseIntent); i++) g_ReleaseIntent[i] = empty;
     for (int i = 0; i < sizeof(g_ReplicaRockIntent); i++)
     {
+        g_BaitRemovedRef[i] = 0;
         g_ReplicaRockIntent[i] = empty;
     }
 }
@@ -922,7 +496,6 @@ public void TR_BaitRockSetting(ConVar convar, const char[] oldValue, const char[
 void TR_BaitRockStart()
 {
     g_BaitRocks = new ArrayList(sizeof(TR_BaitRock));
-    g_cvBaitRockRadius = FindConVar("z_tank_rock_radius");
     if (g_cvBaitRockSlay != null) g_cvBaitRockSlay.AddChangeHook(TR_BaitRockSetting);
     if (g_cvEnabled != null) g_cvEnabled.AddChangeHook(TR_BaitRockSetting);
     if (g_cvRockEnabled != null) g_cvRockEnabled.AddChangeHook(TR_BaitRockSetting);
@@ -936,13 +509,17 @@ void TR_BaitRockStart()
     HookEvent("player_death", TR_BaitRockDeathPreEvent, EventHookMode_Pre);
 }
 
-void TR_BaitRockNewLife(int client)
+void TR_BaitRockNewLife(int client, bool death = false)
 {
     if (client < 1 || client > MaxClients)
     {
         return;
     }
     int uid = IsClientConnected(client) ? GetClientUserId(client) : 0;
+    if (!death) TR_CancelRetirement(client);
+    int pending = g_BaitRequest[client];
+    g_BaitRequest[client] = 0;
+    g_ForceRetirement[client] = false;
     if (uid > 0 && g_BaitRocks != null)
     {
         for (int i = g_BaitRocks.Length - 1; i >= 0; i--)
@@ -955,18 +532,24 @@ void TR_BaitRockNewLife(int client)
             {
                 continue;
             }
-            if (shot.hitTarget)
+            if (matchTank && pending == shot.throwGen && !shot.hitTarget && death && TR_BaitRockObservedDead(shot, client))
+            {
+                TR_BaitRockConfirmed(false);
+            }
+            else if (shot.hitTarget)
             {
                 g_iStatBaitRockBlockedHit++;
-                TR_LogEvent("骗饼不处死（已命中生还者后离场/死亡）：slot=%d throw=%d rockRef=%d targetUid=%d hitUid=%d",
+                TR_TraceEvent("骗饼不处死（已命中生还者后离场/死亡）：slot=%d throw=%d rockRef=%d targetUid=%d hitUid=%d",
                     shot.replicaSlot, shot.throwGen, shot.rockRef, shot.targetUid, shot.hitVictimUid);
             }
             else
             {
                 g_iStatBaitRockCancelled++;
-                TR_LogEvent("骗饼状态清理（身份/生命变更）：slot=%d throw=%d rockRef=%d matchTank=%d matchTarget=%d",
+                g_iStatBaitRockInvalid++;
+                TR_TraceEvent("骗饼状态清理（身份/生命变更）：slot=%d throw=%d rockRef=%d matchTank=%d matchTarget=%d",
                     shot.replicaSlot, shot.throwGen, shot.rockRef, matchTank ? 1 : 0, matchTarget ? 1 : 0);
             }
+            TR_BaitRockForgetRequest(shot);
             g_BaitRocks.Erase(i);
         }
     }
@@ -1014,15 +597,17 @@ void TR_BaitRockOnSurvivorIncap(int client)
         if (shot.hitTarget)
         {
             g_iStatBaitRockBlockedHit++;
-            TR_LogEvent("骗饼不处死（受击致倒地/挂边）：slot=%d throw=%d rockRef=%d targetUid=%d hitUid=%d",
+            TR_TraceEvent("骗饼不处死（受击致倒地/挂边）：slot=%d throw=%d rockRef=%d targetUid=%d hitUid=%d",
                 shot.replicaSlot, shot.throwGen, shot.rockRef, shot.targetUid, shot.hitVictimUid);
         }
         else
         {
             g_iStatBaitRockCancelled++;
-            TR_LogEvent("骗饼状态清理（原目标中途被他因打倒/挂边）：slot=%d throw=%d rockRef=%d targetUid=%d",
+            g_iStatBaitRockInvalid++;
+            TR_TraceEvent("骗饼状态清理（原目标中途被他因打倒/挂边）：slot=%d throw=%d rockRef=%d targetUid=%d",
                 shot.replicaSlot, shot.throwGen, shot.rockRef, shot.targetUid);
         }
+        TR_BaitRockForgetRequest(shot);
         g_BaitRocks.Erase(i);
     }
 }
@@ -1067,6 +652,7 @@ public Action TR_BaitRockDeathPreEvent(Event event, const char[] name, bool dont
     int attacker = GetClientOfUserId(event.GetInt("attacker"));
     char weapon[64];
     event.GetString("weapon", weapon, sizeof(weapon));
+    if (attacker > 0 && attacker != victim) TR_BaitRockOtherCause(victim);
     TR_BaitRockOnGameEventHit(victim, attacker, weapon, "player_death_pre");
     return Plugin_Continue;
 }
@@ -1079,10 +665,6 @@ void TR_BaitRockOnReplicaRemoved(int slot)
     }
     TR_RockIntent empty;
     g_ReplicaRockIntent[slot] = empty;
-    if (g_iActiveReplicaLaunchSlot == slot)
-    {
-        g_iActiveReplicaLaunchSlot = -1;
-    }
     if (g_BaitRocks == null)
     {
         return;
@@ -1200,62 +782,34 @@ void TR_BaitRockCancelReplicaWindup(int slot)
     g_ReplicaRockIntent[slot] = empty;
 }
 
-void TR_BaitRockBeginReplicaLaunch(int slot)
+void TR_SnapshotRelease(int index, int slot, int tank, int ref)
 {
-    if (slot < 0 || slot >= TR_BAIT_REPLICA_SLOTS)
-    {
-        return;
-    }
-    g_iActiveReplicaLaunchSlot = slot;
-    g_iPreReleaseRockRef = INVALID_ENT_REFERENCE;
-    TR_BaitRockSnapshotAllKnockdowns(g_fPreReleaseKnockStamp);
-    g_bPreReleaseKnockCaptured = true;
-}
+    if (slot < 0) g_ReleaseIntent[index] = g_NativeRockIntent[tank];
+    else g_ReleaseIntent[index] = g_ReplicaRockIntent[slot];
+    g_ReleaseIntent[index].preRockRef = ref;
+    TR_BaitRockSnapshotAllKnockdowns(g_ReleaseKnock[index]);
 
-void TR_BaitRockEndReplicaLaunch(int slot)
-{
-    if (g_iActiveReplicaLaunchSlot == slot)
+    // Motion can be proven two ticks later. Only this Pre (replica: launch)
+    // supplies eligibility. Keep the generation even on rejection so that a
+    // newer throw cannot be consumed by this frame.
+    if (!g_ReleaseIntent[index].generation) return;
+    g_ReleaseIntent[index].throwerUid = slot < 0 ? GetClientUserId(tank) : 0;
+    g_ReleaseIntent[index].distance = -1.0;
+    int target = GetClientOfUserId(g_ReleaseIntent[index].targetUid);
+    if (!TR_BaitRockHuman(target) || g_RockClientLife[target] != g_ReleaseIntent[index].targetLife) return;
+    g_ReleaseIntent[index].releaseTick = GetGameTickCount();
+    g_ReleaseIntent[index].releaseTime = GetGameTime();
+    g_ReleaseIntent[index].releaseEngineTime = GetEngineTime();
+    g_ReleaseIntent[index].targetWasIncap = TR_BaitRockTargetIncap(target);
+    if (slot < 0)
     {
-        g_iActiveReplicaLaunchSlot = -1;
+        g_ReleaseIntent[index].distance = TR_GetClientAABBEdgeDistance(tank, target);
     }
-    g_iPreReleaseRockRef = INVALID_ENT_REFERENCE;
-    g_bPreReleaseKnockCaptured = false;
-}
-
-// L4D_TankRock_OnRelease Pre 提前锚定 rockRef 并抓拍释放前干净的 m_knockdownTimer 快照（兼容原版与补位 L4D_TankRockPrj）
-void TR_BaitRockOnReleasePre(int tank, int rock, const float vecPos[3])
-{
-    #pragma unused vecPos
-    if (rock <= MaxClients || !IsValidEntity(rock))
+    else
     {
-        return;
-    }
-    int rockRef = EntIndexToEntRef(rock);
-    g_iPreReleaseRockRef = rockRef;
-    if (!g_bPreReleaseKnockCaptured)
-    {
-        TR_BaitRockSnapshotAllKnockdowns(g_fPreReleaseKnockStamp);
-        g_bPreReleaseKnockCaptured = true;
-    }
-
-    if (tank >= 1 && tank <= MaxClients && g_NativeRockIntent[tank].generation > 0)
-    {
-        g_NativeRockIntent[tank].preRockRef = rockRef;
-    }
-    else if (tank <= 0 && g_iActiveReplicaLaunchSlot >= 0 && g_iActiveReplicaLaunchSlot < TR_BAIT_REPLICA_SLOTS
-        && g_ReplicaRockIntent[g_iActiveReplicaLaunchSlot].generation > 0)
-    {
-        g_ReplicaRockIntent[g_iActiveReplicaLaunchSlot].preRockRef = rockRef;
-    }
-}
-
-void TR_BaitRockOnReleasePostCleanup(int rock)
-{
-    #pragma unused rock
-    if (g_iActiveReplicaLaunchSlot < 0)
-    {
-        g_iPreReleaseRockRef = INVALID_ENT_REFERENCE;
-        g_bPreReleaseKnockCaptured = false;
+        int actor = EntRefToEntIndex(g_TCEntityRefs[slot]);
+        if (actor > MaxClients && IsValidEntity(actor))
+            g_ReleaseIntent[index].distance = TR_GetReplicaSurvivorEdgeDistance(actor, target);
     }
 }
 
@@ -1343,6 +897,12 @@ void TR_BaitRockMarkHit(int row, int victim, const char[] source)
     g_BaitRocks.GetArray(row, shot);
     if (!TR_BaitRockIsProtectedVictim(shot, victim))
     {
+        if (!shot.hitOther && TR_BaitRockIsSurvivorTeamClient(victim))
+        {
+            shot.hitOther = true;
+            g_iStatBaitRockOther++;
+            g_BaitRocks.SetArray(row, shot);
+        }
         return;
     }
     if (!shot.hitTarget)
@@ -1350,9 +910,8 @@ void TR_BaitRockMarkHit(int row, int victim, const char[] source)
         int victimUid = GetClientUserId(victim);
         shot.hitTarget = true;
         shot.hitVictimUid = victimUid;
-        shot.overshootTicks = 0;
         g_BaitRocks.SetArray(row, shot);
-        TR_LogEvent("骗饼命中否决生效（%s，微秒级解锁禁拳）：slot=%d throw=%d rockRef=%d targetUid=%d hitVictim=#%d hitUid=%d",
+        TR_TraceEvent("骗饼命中否决生效（%s，微秒级解锁禁拳）：slot=%d throw=%d rockRef=%d targetUid=%d hitVictim=#%d hitUid=%d",
             source, shot.replicaSlot, shot.throwGen, shot.rockRef, shot.targetUid, victim, victimUid);
     }
 }
@@ -1382,42 +941,39 @@ void TR_BaitRockRecordHitByRef(int rockRef, int throwerUid, int replicaSlot, int
         return;
     }
 
-    // 若事件确无直接 rockRef（如异步游戏事件且无同步栈上下文），仅在活跃结算窗口内按投掷者/补位槽位匹配候选
-    if (g_BaitRocks == null || !g_BaitRocks.Length)
+    TR_BaitRockUnknownHit(throwerUid, victim);
+}
+
+// A weapon-only notification has no projectile identity. Never turn a
+// victim, attacker or array order into a positive hit for a different shot.
+// Ignore a duplicate of a referenced callback. Otherwise abstain on plausible
+// target windows (also during Pre..Post), not on another target's shot.
+void TR_BaitRockUnknownHit(int uid, int victim)
+{
+    if (!TR_BaitRockIsSurvivorTeamClient(victim) || g_BaitRocks == null) return;
+    int tick = GetGameTickCount();
+    int targetUid = GetClientUserId(victim);
+    for (int j = 0; j < TR_BAIT_ROCK_EARLY_HIT_MAX; j++)
+        if (g_EarlyRockHits[j].active && g_EarlyRockHits[j].victimUid == targetUid
+            && g_EarlyRockHits[j].hitTick == tick
+            && (!uid || g_EarlyRockHits[j].throwerUid == uid)) return;
+    for (int d = 0; d < sizeof(g_ReleaseIntent); d++)
     {
-        return;
+        if (g_ReleaseIntent[d].targetUid != targetUid || !TR_ReleaseInProgress(g_ReleaseIntent[d].preRockRef)) continue;
+        if (!uid || (d < TR_RELEASE_DEPTH && g_ReleaseIntent[d].throwerUid == uid))
+            g_ReleaseIntent[d].disputed = true;
     }
-    int curTick = GetGameTickCount();
-    for (int i = g_BaitRocks.Length - 1; i >= 0; i--)
+    for (int i = 0; i < g_BaitRocks.Length; i++)
     {
         TR_BaitRock shot;
         g_BaitRocks.GetArray(i, shot);
-        if (shot.hitTarget)
-        {
-            continue;
-        }
-        bool inActiveSettleWindow = (shot.preTouchTick >= curTick - 1
-            || shot.detonateTick >= curTick - 1
-            || shot.releaseTick >= curTick - 1);
-        if (!inActiveSettleWindow)
-        {
-            continue;
-        }
-        if (replicaSlot < 0 && throwerUid > 0 && shot.replicaSlot < 0 && shot.tankId == throwerUid)
-        {
-            TR_BaitRockMarkHit(i, victim, source);
-            return;
-        }
-        if (throwerUid <= 0 && shot.replicaSlot >= 0
-            && (replicaSlot < 0 || replicaSlot == shot.replicaSlot))
-        {
-            TR_BaitRockMarkHit(i, victim, source);
-            return;
-        }
+        if (shot.targetUid != targetUid || shot.hitTarget) continue;
+        if (uid > 0 && (shot.replicaSlot >= 0 || shot.tankId != uid)) continue;
+        g_BaitRocks.Set(i, true, TR_BaitRock::disputed);
     }
 }
 
-// 通道 4：在接触/引爆/0-tick 活跃窗口内监测全体生还者的 m_knockdownReason == 2 与 m_knockdownTimer 刷新
+// 通道 4：在接触/引爆/0-tick 活跃窗口内监测原目标的 m_knockdownReason == 2 与 m_knockdownTimer 刷新
 bool TR_BaitRockPollKnockdownForRow(int row)
 {
     if (row < 0 || g_BaitRocks == null || row >= g_BaitRocks.Length)
@@ -1426,9 +982,9 @@ bool TR_BaitRockPollKnockdownForRow(int row)
     }
     TR_BaitRock shot;
     g_BaitRocks.GetArray(row, shot);
-    if (shot.hitTarget)
+    if (shot.hitTarget || shot.disputed)
     {
-        return true;
+        return shot.hitTarget;
     }
 
     int curTick = GetGameTickCount();
@@ -1438,21 +994,18 @@ bool TR_BaitRockPollKnockdownForRow(int row)
         return false;
     }
 
-    for (int c = 1; c <= MaxClients; c++)
+    int c = GetClientOfUserId(shot.targetUid);
+    if (TR_BaitRockIsProtectedVictim(shot, c))
     {
-        if (!TR_BaitRockIsProtectedVictim(shot, c))
-        {
-            continue;
-        }
         if (!HasEntProp(c, Prop_Send, "m_knockdownReason")
             || GetEntProp(c, Prop_Send, "m_knockdownReason") != TR_BAIT_ROCK_KNOCKDOWN_REASON_ROCK)
         {
-            continue;
+            return false;
         }
         float curStamp = TR_BaitRockReadKnockdownStamp(c);
         if (!(curStamp > shot.initKnockStamp[c] + 0.001 && curStamp >= shot.minReleaseStamp))
         {
-            continue;
+            return false;
         }
         // 若本次击飞已在 BounceTouch 同步栈内明确由另一颗不同 rockRef 认领，则绝不串台免死本候选
         if (g_iLastClaimedKnockRockRef[c] != 0
@@ -1460,7 +1013,7 @@ bool TR_BaitRockPollKnockdownForRow(int row)
             && g_iLastClaimedKnockRockRef[c] != shot.rockRef
             && FloatAbs(curStamp - g_fLastClaimedKnockStamp[c]) <= 0.001)
         {
-            continue;
+            return false;
         }
         if (!recentTouch && shot.hasLastPos)
         {
@@ -1473,69 +1026,70 @@ bool TR_BaitRockPollKnockdownForRow(int row)
             sCenter[2] = sPos[2] + 0.5 * (sMins[2] + sMaxs[2]);
             if (GetVectorDistance(sCenter, shot.lastRockPos) > TR_BAIT_ROCK_KNOCKDOWN_MAX_DIST)
             {
-                continue;
+                return false;
             }
         }
-        TR_BaitRockMarkHit(row, c, "通道4·击飞状态实证");
-        return true;
+        // A refreshed timer alone does not identify the rock. An exact
+        // BounceTouch claim is authoritative. Otherwise abstain, never
+        // transfer a knockdown to a different throw by proximity alone.
+        if (g_iLastClaimedKnockRockRef[c] == shot.rockRef
+            && FloatAbs(curStamp - g_fLastClaimedKnockStamp[c]) <= 0.001)
+        {
+            TR_BaitRockMarkHit(row, c, "通道4·击飞状态实证");
+            return true;
+        }
+        g_BaitRocks.Set(row, true, TR_BaitRock::disputed);
+        return false;
     }
     return false;
 }
 
-void TR_BaitRockReleased(int slot, int tank, int rock, const float releasePos[3])
+void TR_BaitRockReleased(int slot, int tank, int rock, const float releasePos[3], int index, bool ended = false)
 {
+    if (!TR_BaitRockEnabled() || g_BaitRocks == null || !TR_BaitRockIsTankRockEntity(rock)) return;
+    int rockRef = EntIndexToEntRef(rock);
+    if (g_BaitRocks.FindValue(rockRef, TR_BaitRock::rockRef) >= 0) return;
     TR_RockIntent intent;
-    TR_RockIntent empty;
+    intent = g_ReleaseIntent[index];
+    if (!intent.generation || intent.preRockRef != rockRef) return;
     if (slot < 0)
     {
-        if (tank < 1 || tank > MaxClients)
-        {
-            return;
-        }
-        intent = g_NativeRockIntent[tank];
-        g_NativeRockIntent[tank] = empty;
+        if (tank < 1 || tank > MaxClients || g_NativeRockIntent[tank].generation != intent.generation) return;
+        TR_BaitRockCancelWindup(tank);
     }
     else
     {
-        if (slot >= TR_BAIT_REPLICA_SLOTS)
-        {
-            return;
-        }
-        intent = g_ReplicaRockIntent[slot];
-        g_ReplicaRockIntent[slot] = empty;
-    }
-
-    if (!intent.generation || !TR_BaitRockEnabled() || g_BaitRocks == null)
-    {
-        return;
-    }
-    if (!TR_BaitRockIsTankRockEntity(rock))
-    {
-        return;
+        if (slot >= TR_BAIT_REPLICA_SLOTS || g_ReplicaRockIntent[slot].generation != intent.generation) return;
+        TR_BaitRockCancelReplicaWindup(slot);
     }
 
     int target = intent.targetUid > 0 ? GetClientOfUserId(intent.targetUid) : 0;
     if (!TR_BaitRockHuman(target) || g_RockClientLife[target] != intent.targetLife)
     {
+        // A lethal hit can advance the victim's life inside Release itself.
+        // Preserve the positive evidence without creating a stale candidate.
+        if (intent.earlyTarget) g_iStatBaitRockEarlyHits++;
+        else g_iStatBaitRockInvalid++;
         return;
     }
 
-    float distance = -1.0;
+    float distance = intent.distance;
     int throwerUid = 0;
     if (slot < 0)
     {
         if (!g_bGlowNativeTargetReady || !TR_IsAiTank(tank)
             || g_iTankLifeGen[tank] != intent.tankLife
             || g_fTankPendingActivation[tank] <= 0.0
-            || (GetGameTime() - g_fTankPendingActivation[tank]) > TR_ROCK_WINDUP_LIMIT
+            || (intent.releaseTime - g_fTankPendingActivation[tank]) > TR_ROCK_WINDUP_LIMIT
             || intent.observedAt <= 0.0
-            || (GetEngineTime() - intent.observedAt) > TR_GLOW_NATIVE_OBS_TTL
+            || intent.releaseEngineTime < intent.observedAt
+            || (intent.releaseEngineTime - intent.observedAt) > TR_GLOW_NATIVE_OBS_TTL
             || TR_BaitRockGetThrower(rock) != tank)
         {
+            g_iStatBaitRockRejected++;
             return;
         }
         throwerUid = GetClientUserId(tank);
-        distance = TR_GetClientAABBEdgeDistance(tank, target);
     }
     else
     {
@@ -1547,24 +1101,18 @@ void TR_BaitRockReleased(int slot, int tank, int rock, const float releasePos[3]
         {
             return;
         }
-        distance = TR_GetReplicaSurvivorEdgeDistance(tank, target);
     }
 
     if (!(distance >= 0.0 && distance <= TR_BAIT_ROCK_MAX_EDGE_DIST))
     {
-        TR_LogEvent("骗饼离手超距排除：slot=%d tank=%d targetUid=%d edge=%.2fu (> %.1fu)",
+        g_iStatBaitRockRejected++;
+        TR_TraceEvent("骗饼离手超距排除：slot=%d tank=%d targetUid=%d edge=%.2fu (> %.1fu)",
             slot, tank, intent.targetUid, distance, TR_BAIT_ROCK_MAX_EDGE_DIST);
         return;
     }
 
-    int rockRef = EntIndexToEntRef(rock);
-    if (g_BaitRocks.FindValue(rockRef, TR_BaitRock::rockRef) >= 0)
-    {
-        return;
-    }
-
-    int tick = GetGameTickCount();
-    float gameNow = GetGameTime();
+    int tick = intent.releaseTick;
+    float gameNow = intent.releaseTime;
     // 采用 OnGameFrame 纯净服务器 curtime 消除 AI Tank m_nTickBase 超前偏置，且严禁混用跨图不归零的 GetGameTickCount()
     float baseGameNow = (g_fBaitRockLastFrameGameTime > 0.0 && g_fBaitRockLastFrameGameTime < gameNow)
         ? g_fBaitRockLastFrameGameTime : (gameNow - 0.12);
@@ -1578,30 +1126,28 @@ void TR_BaitRockReleased(int slot, int tank, int rock, const float releasePos[3]
     shot.tankId = slot < 0 ? throwerUid : EntIndexToEntRef(tank);
     shot.replicaSlot = slot;
     shot.tankLife = intent.tankLife;
+    shot.tankEpoch = slot < 0 ? g_RockClientLife[tank] : 0;
+    shot.tankSerial = slot < 0 ? GetClientSerial(tank) : 0;
+    shot.disputed = intent.disputed;
     shot.targetUid = intent.targetUid;
     shot.targetLife = intent.targetLife;
-    shot.targetWasIncap = TR_BaitRockTargetIncap(target);
+    shot.targetWasIncap = intent.targetWasIncap;
     shot.releaseTick = tick;
     shot.releaseTime = gameNow;
-    shot.releaseEngineTime = GetEngineTime();
+    shot.releaseEngineTime = intent.releaseEngineTime;
     shot.minReleaseStamp = minStamp;
     shot.expires = shot.releaseEngineTime + TR_ROCK_SETTLE_MAX_AGE;
-    shot.hasLastPos = true;
-    shot.lastRockPos[0] = releasePos[0];
-    shot.lastRockPos[1] = releasePos[1];
-    shot.lastRockPos[2] = releasePos[2];
+    // The forward carries the requested origin, which may have been changed.
+    // Never turn a request into a sampled segment or a knockdown location.
+    #pragma unused releasePos
+    float actual[3], velocity[3];
+    shot.hasLastPos = TR_BaitRockReadKinematics(rock, actual, velocity);
+    shot.lastRockPos[0] = actual[0];
+    shot.lastRockPos[1] = actual[1];
+    shot.lastRockPos[2] = actual[2];
 
-    if (g_bPreReleaseKnockCaptured && (g_iPreReleaseRockRef == rockRef || intent.preRockRef == rockRef))
-    {
-        for (int c = 0; c <= MAXPLAYERS; c++)
-        {
-            shot.initKnockStamp[c] = g_fPreReleaseKnockStamp[c];
-        }
-    }
-    else
-    {
-        TR_BaitRockSnapshotAllKnockdowns(shot.initKnockStamp);
-    }
+    for (int c = 0; c <= MAXPLAYERS; c++)
+        shot.initKnockStamp[c] = g_ReleaseKnock[index][c];
 
     // 检出 OnRelease Pre..Post 期间可能提前触发的 0-tick 早到引爆与早到命中
     int earlyDetTick = 0;
@@ -1609,13 +1155,16 @@ void TR_BaitRockReleased(int slot, int tank, int rock, const float releasePos[3]
     {
         shot.detonateTick = earlyDetTick;
     }
+    else if (ended)
+    {
+        // The exact release frame outlives the bounded early-event ring.
+        shot.detonateTick = tick;
+    }
 
-    int earlyVictimUid = 0;
-    char earlySrc[32];
-    if (TR_BaitRockCheckEarlyHit(rockRef, throwerUid, slot, tick, earlyVictimUid, earlySrc, sizeof(earlySrc)))
+    if (intent.earlyTarget || TR_BaitRockCheckEarlyHit(rockRef, shot.targetUid))
     {
         shot.hitTarget = true;
-        shot.hitVictimUid = earlyVictimUid;
+        shot.hitVictimUid = shot.targetUid;
         g_iStatBaitRockEarlyHits++;
     }
 
@@ -1623,19 +1172,7 @@ void TR_BaitRockReleased(int slot, int tank, int rock, const float releasePos[3]
     if (slot < 0) g_iStatBaitRockCandidatesNative++;
     else g_iStatBaitRockCandidatesReplica++;
 
-    TR_LogEvent("骗饼离手锁定：slot=%d tank=%d life=%d throw=%d rockRef=%d targetUid=%d targetLife=%d edge=%.2fu incap=%d earlyHit=%d",
-        slot, tank, shot.tankLife, shot.throwGen, shot.rockRef, shot.targetUid, shot.targetLife,
-        distance, shot.targetWasIncap ? 1 : 0, shot.hitTarget ? 1 : 0);
-
-    if (shot.hitTarget)
-    {
-        TR_LogEvent("骗饼命中否决生效（0-tick早到缓冲检出·%s，零锁拳）：slot=%d throw=%d rockRef=%d hitUid=%d",
-            earlySrc, slot, shot.throwGen, shot.rockRef, shot.hitVictimUid);
-    }
-    else
-    {
-        TR_BaitRockPollKnockdownForRow(newRow);
-    }
+    if (!shot.hitTarget) TR_BaitRockPollKnockdownForRow(newRow);
 }
 
 // ---------------------------------------------------------------- 待决窗口期禁拳查询（命中瞬间微秒级解锁）
@@ -1758,7 +1295,7 @@ void TR_BaitRockNotePunchBlocked(int tankClient, const char[] source)
     {
         g_iBaitRockPunchBlockLogGen[tankClient] = curThrowGen;
         g_iStatBaitRockPunchBlocked++;
-        TR_LogEvent("骗饼待决禁拳拦截：Tank#%d userid=%d throw=%d 入口=%s",
+        TR_TraceEvent("骗饼待决禁拳拦截：Tank#%d userid=%d throw=%d 入口=%s",
             tankClient, uid, curThrowGen, source);
     }
 }
@@ -1774,68 +1311,50 @@ int TR_BaitRockResolveDamageRock(int inflictor, int weapon)
     {
         return weapon;
     }
-    int bounceRef = TR_BaitRockPeekActiveBounceRockRef();
-    if (bounceRef != 0 && bounceRef != INVALID_ENT_REFERENCE)
-    {
-        int bounceEnt = EntRefToEntIndex(bounceRef);
-        if (TR_BaitRockIsTankRockEntity(bounceEnt))
-        {
-            return bounceEnt;
-        }
-    }
     return 0;
 }
 
-// 通道 2：SDKHook_OnTakeDamage Pre / Alive / Post
-void TR_BaitRockHandleTakeDamageCommon(int victim, int rockEnt, const char[] source)
-{
-    if (victim < 1 || victim > MaxClients || !IsClientInGame(victim) || rockEnt <= MaxClients)
-    {
-        return;
-    }
-    int rockRef = EntIndexToEntRef(rockEnt);
-    int thrower = TR_BaitRockGetThrower(rockEnt);
-    int throwerUid = (thrower >= 1 && thrower <= MaxClients && IsClientInGame(thrower)) ? GetClientUserId(thrower) : 0;
-    TR_BaitRockRecordHitByRef(rockRef, throwerUid, g_iActiveReplicaLaunchSlot, victim, source);
-}
-
+// Pre and Alive are proposals. Keep exact context for synchronous events
+// and a Post whose inflictor has disappeared, without claiming a hit yet.
 void TR_BaitRockOnTakeDamagePre(int victim, int inflictor, int weapon)
 {
-    int rockEnt = TR_BaitRockResolveDamageRock(inflictor, weapon);
-    if (rockEnt > MaxClients)
-    {
-        g_iActiveDamageRockRef = EntIndexToEntRef(rockEnt);
-        g_iActiveDamageVictim = victim;
-        g_iActiveDamageTick = GetGameTickCount();
-        TR_BaitRockHandleTakeDamageCommon(victim, rockEnt, "通道2·OnTakeDamage_Pre");
-    }
+    int d = g_BaitDamageDepth++;
+    if (d >= TR_BAIT_ROCK_STACK_MAX) return;
+    int rock = TR_BaitRockResolveDamageRock(inflictor, weapon);
+    g_BaitDamageVictim[d] = victim;
+    g_BaitDamageTick[d] = GetGameTickCount();
+    g_BaitDamageIndex[d] = rock;
+    g_BaitDamageRef[d] = rock > MaxClients ? EntIndexToEntRef(rock) : INVALID_ENT_REFERENCE;
 }
 
 void TR_BaitRockOnTakeDamageAlive(int victim, int inflictor, int weapon)
 {
-    int rockEnt = TR_BaitRockResolveDamageRock(inflictor, weapon);
-    if (rockEnt > MaxClients)
-    {
-        g_iActiveDamageRockRef = EntIndexToEntRef(rockEnt);
-        g_iActiveDamageVictim = victim;
-        g_iActiveDamageTick = GetGameTickCount();
-        TR_BaitRockHandleTakeDamageCommon(victim, rockEnt, "通道2·OnTakeDamageAlive");
-    }
+    int d = g_BaitDamageDepth - 1;
+    if (d < 0 || d >= TR_BAIT_ROCK_STACK_MAX || g_BaitDamageVictim[d] != victim) return;
+    int rock = TR_BaitRockResolveDamageRock(inflictor, weapon);
+    if (rock <= MaxClients) return;
+    g_BaitDamageIndex[d] = rock;
+    g_BaitDamageRef[d] = EntIndexToEntRef(rock);
 }
 
-void TR_BaitRockOnTakeDamagePost(int victim, int inflictor, int weapon)
+void TR_BaitRockOnTakeDamagePost(int victim, int inflictor, int weapon, float damage)
 {
-    int rockEnt = TR_BaitRockResolveDamageRock(inflictor, weapon);
-    if (rockEnt > MaxClients)
+    int d = g_BaitDamageDepth - 1;
+    int saved = TR_BaitRockPeekActiveDamageRockRef(victim);
+    if (g_BaitDamageDepth > 0) g_BaitDamageDepth--;
+    if (damage <= 0.0 || !TR_BaitRockIsSurvivorTeamClient(victim)) return;
+    int rock = TR_BaitRockResolveDamageRock(inflictor, weapon);
+    int ref = rock > MaxClients ? EntIndexToEntRef(rock) : INVALID_ENT_REFERENCE;
+    if (saved != INVALID_ENT_REFERENCE && (g_BaitDamageIndex[d] == inflictor || g_BaitDamageIndex[d] == weapon))
     {
-        TR_BaitRockHandleTakeDamageCommon(victim, rockEnt, "通道2·OnTakeDamagePost");
+        // A recycled edict cannot own the preceding damage call.
+        if (ref != INVALID_ENT_REFERENCE && ref != saved) rock = 0;
+        ref = saved;
     }
-    if (g_iActiveDamageVictim == victim)
-    {
-        g_iActiveDamageRockRef = INVALID_ENT_REFERENCE;
-        g_iActiveDamageVictim = 0;
-        g_iActiveDamageTick = 0;
-    }
+    if (ref == INVALID_ENT_REFERENCE) return;
+    int thrower = TR_BaitRockGetThrower(rock);
+    int uid = (thrower >= 1 && thrower <= MaxClients && IsClientInGame(thrower)) ? GetClientUserId(thrower) : 0;
+    TR_BaitRockRecordHitByRef(ref, uid, TR_ActiveReplicaSlot(), victim, "OnTakeDamagePost");
 }
 
 // 通道 3：player_hurt / player_incapacitated / player_death 游戏事件（weapon == "tank_rock"）
@@ -1855,16 +1374,12 @@ void TR_BaitRockOnGameEventHit(int victim, int attacker, const char[] weapon, co
     {
         rockRef = TR_BaitRockPeekActiveBounceRockRef();
     }
-    if ((rockRef == 0 || rockRef == INVALID_ENT_REFERENCE) && g_iPreReleaseRockRef != INVALID_ENT_REFERENCE)
-    {
-        rockRef = g_iPreReleaseRockRef;
-    }
 
     int attackerUid = (attacker >= 1 && attacker <= MaxClients && IsClientConnected(attacker))
         ? GetClientUserId(attacker) : 0;
     char tag[48];
     Format(tag, sizeof(tag), "通道3·%s", eventName);
-    TR_BaitRockRecordHitByRef(rockRef, attackerUid, g_iActiveReplicaLaunchSlot, victim, tag);
+    TR_BaitRockRecordHitByRef(rockRef, attackerUid, TR_ActiveReplicaSlot(), victim, tag);
 }
 
 int TR_BaitRockFindMountedGunOperator(int gunEnt)
@@ -1970,7 +1485,6 @@ public Action L4D_TankRock_BounceTouch(int tank, int rock, int other)
             if (TR_BaitRockIsProtectedVictim(shot, other))
             {
                 shot.preTouchTick = GetGameTickCount();
-                shot.overshootTicks = 0;
                 g_BaitRocks.SetArray(row, shot);
             }
         }
@@ -1978,37 +1492,26 @@ public Action L4D_TankRock_BounceTouch(int tank, int rock, int other)
     return Plugin_Continue;
 }
 
+int TR_BaitRockPopTouch(int other, bool &detonated, float &preKnock, int &gunOp)
+{
+    if (g_iBounceStackDepth <= 0) return INVALID_ENT_REFERENCE;
+    int d = --g_iBounceStackDepth;
+    if (d >= TR_BAIT_ROCK_STACK_MAX || g_iBounceStackOther[d] != other) return INVALID_ENT_REFERENCE;
+    // Read the Pre reference even when the entity index has been recycled.
+    detonated = g_bBounceStackDetonated[d];
+    preKnock = g_fBounceStackPreKnock[d];
+    gunOp = g_iBounceStackGunOperator[d];
+    return g_iBounceStackRockRef[d];
+}
+
 public void L4D_TankRock_BounceTouch_Post(int tank, int rock, int other)
 {
-    int rockRef = (rock > MaxClients && IsValidEntity(rock)) ? EntIndexToEntRef(rock) : INVALID_ENT_REFERENCE;
-    bool detonatedInTouch = false;
-    float preKnock = 0.0;
-    int preGunOp = 0;
-
-    if (g_iBounceStackDepth > 0)
-    {
-        g_iBounceStackDepth--;
-        if (g_iBounceStackDepth < TR_BAIT_ROCK_STACK_MAX)
-        {
-            if (rockRef == INVALID_ENT_REFERENCE)
-            {
-                rockRef = g_iBounceStackRockRef[g_iBounceStackDepth];
-            }
-            detonatedInTouch = g_bBounceStackDetonated[g_iBounceStackDepth];
-            preKnock = g_fBounceStackPreKnock[g_iBounceStackDepth];
-            preGunOp = g_iBounceStackGunOperator[g_iBounceStackDepth];
-            g_iBounceStackRockRef[g_iBounceStackDepth] = INVALID_ENT_REFERENCE;
-            g_iBounceStackOther[g_iBounceStackDepth] = -1;
-            g_bBounceStackDetonated[g_iBounceStackDepth] = false;
-            g_fBounceStackPreKnock[g_iBounceStackDepth] = 0.0;
-            g_iBounceStackGunOperator[g_iBounceStackDepth] = 0;
-        }
-    }
-
-    if (rockRef == 0 || rockRef == INVALID_ENT_REFERENCE)
-    {
-        return;
-    }
+    bool detonatedInTouch;
+    float preKnock;
+    int preGunOp;
+    int rockRef = TR_BaitRockPopTouch(other, detonatedInTouch, preKnock, preGunOp);
+    if (!rockRef || rockRef == INVALID_ENT_REFERENCE) return;
+    if (EntRefToEntIndex(rockRef) == rock) TR_ReleaseImpact(tank, rock, false);
 
     int throwerUid = (tank >= 1 && tank <= MaxClients && IsClientConnected(tank)) ? GetClientUserId(tank) : 0;
 
@@ -2028,7 +1531,7 @@ public void L4D_TankRock_BounceTouch_Post(int tank, int rock, int other)
             }
             if (knocked || detonatedInTouch)
             {
-                TR_BaitRockRecordHitByRef(rockRef, throwerUid, g_iActiveReplicaLaunchSlot, other,
+                TR_BaitRockRecordHitByRef(rockRef, throwerUid, TR_ActiveReplicaSlot(), other,
                     knocked ? "通道1·BounceTouch击飞实证" : "通道1·BounceTouch生还者引爆实证");
             }
         }
@@ -2054,7 +1557,7 @@ public void L4D_TankRock_BounceTouch_Post(int tank, int rock, int other)
                 {
                     g_iLastClaimedKnockRockRef[c] = rockRef;
                     g_fLastClaimedKnockStamp[c] = postKnock;
-                    TR_BaitRockRecordHitByRef(rockRef, throwerUid, g_iActiveReplicaLaunchSlot, c,
+                    TR_BaitRockRecordHitByRef(rockRef, throwerUid, TR_ActiveReplicaSlot(), c,
                         "通道1·BounceTouch重定向击飞实证");
                     matchedRedirect = true;
                 }
@@ -2065,7 +1568,7 @@ public void L4D_TankRock_BounceTouch_Post(int tank, int rock, int other)
             int gunOp = TR_BaitRockIsSurvivorTeamClient(preGunOp) ? preGunOp : TR_BaitRockFindMountedGunOperator(other);
             if (TR_BaitRockIsSurvivorTeamClient(gunOp))
             {
-                TR_BaitRockRecordHitByRef(rockRef, throwerUid, g_iActiveReplicaLaunchSlot, gunOp,
+                TR_BaitRockRecordHitByRef(rockRef, throwerUid, TR_ActiveReplicaSlot(), gunOp,
                     "通道1·BounceTouch机枪手引爆实证");
             }
         }
@@ -2074,27 +1577,11 @@ public void L4D_TankRock_BounceTouch_Post(int tank, int rock, int other)
 
 public void L4D_TankRock_BounceTouch_PostHandled(int tank, int rock, int other)
 {
-    int rockRef = (rock > MaxClients && IsValidEntity(rock)) ? EntIndexToEntRef(rock) : INVALID_ENT_REFERENCE;
-    bool detonatedInTouch = false;
-    float preKnock = 0.0;
-    if (g_iBounceStackDepth > 0)
-    {
-        g_iBounceStackDepth--;
-        if (g_iBounceStackDepth < TR_BAIT_ROCK_STACK_MAX)
-        {
-            if (rockRef == INVALID_ENT_REFERENCE)
-            {
-                rockRef = g_iBounceStackRockRef[g_iBounceStackDepth];
-            }
-            detonatedInTouch = g_bBounceStackDetonated[g_iBounceStackDepth];
-            preKnock = g_fBounceStackPreKnock[g_iBounceStackDepth];
-            g_iBounceStackRockRef[g_iBounceStackDepth] = INVALID_ENT_REFERENCE;
-            g_iBounceStackOther[g_iBounceStackDepth] = -1;
-            g_bBounceStackDetonated[g_iBounceStackDepth] = false;
-            g_fBounceStackPreKnock[g_iBounceStackDepth] = 0.0;
-            g_iBounceStackGunOperator[g_iBounceStackDepth] = 0;
-        }
-    }
+    #pragma unused rock
+    bool detonatedInTouch;
+    float preKnock;
+    int gunOp;
+    int rockRef = TR_BaitRockPopTouch(other, detonatedInTouch, preKnock, gunOp);
     if (rockRef != 0 && rockRef != INVALID_ENT_REFERENCE && TR_BaitRockIsSurvivorTeamClient(other))
     {
         float postKnock = TR_BaitRockReadKnockdownStamp(other);
@@ -2109,7 +1596,7 @@ public void L4D_TankRock_BounceTouch_PostHandled(int tank, int rock, int other)
         if (knocked || detonatedInTouch)
         {
             int throwerUid = (tank >= 1 && tank <= MaxClients && IsClientConnected(tank)) ? GetClientUserId(tank) : 0;
-            TR_BaitRockRecordHitByRef(rockRef, throwerUid, g_iActiveReplicaLaunchSlot, other,
+            TR_BaitRockRecordHitByRef(rockRef, throwerUid, TR_ActiveReplicaSlot(), other,
                 knocked ? "通道1·BounceTouch_PostHandled击飞实证" : "通道1·BounceTouch_PostHandled引爆实证");
         }
     }
@@ -2138,8 +1625,18 @@ void TR_BaitRockDetonate(int tank, int rock)
     if (row < 0)
     {
         // 若在 OnRelease Pre..Post 同栈内发生 0-tick 提前引爆，记入早到引爆缓冲供入队时同步
-        if (rockRef != INVALID_ENT_REFERENCE && rockRef == g_iPreReleaseRockRef)
+        if (rockRef != INVALID_ENT_REFERENCE && TR_ReleaseInProgress(rockRef))
         {
+            int thrower = TR_BaitRockGetThrower(rock);
+            for (int d = 0; d < sizeof(g_ReleaseIntent); d++)
+            {
+                if (g_ReleaseIntent[d].preRockRef != rockRef) continue;
+                int uid = g_ReleaseIntent[d].throwerUid;
+                int source = uid ? GetClientOfUserId(uid) : 0;
+                if ((uid && (source <= 0 || (tank != source && thrower != source)))
+                    || (tank > 0 && tank != source) || (thrower > 0 && thrower != source))
+                    g_ReleaseIntent[d].disputed = true;
+            }
             TR_BaitRockRecordEarlyDetonate(rockRef, tank);
         }
         return;
@@ -2147,14 +1644,13 @@ void TR_BaitRockDetonate(int tank, int rock)
 
     TR_BaitRock shot;
     g_BaitRocks.GetArray(row, shot);
-    if ((shot.replicaSlot < 0 && tank >= 1 && GetClientOfUserId(shot.tankId) != tank)
-        || (shot.replicaSlot >= 0 && tank >= 1))
+    int owner = TR_BaitRockGetThrower(rock);
+    int expected = shot.replicaSlot < 0 ? GetClientOfUserId(shot.tankId) : 0;
+    if ((shot.replicaSlot < 0 && (expected <= 0 || (tank != expected && owner != expected)
+            || (tank > 0 && tank != expected) || (owner > 0 && owner != expected)))
+        || (shot.replicaSlot >= 0 && (tank > 0 || owner > 0)))
     {
-        g_iStatBaitRockCancelled++;
-        TR_LogEvent("骗饼取消（OnDetonate 归属不匹配）：slot=%d expectedId=%d actualTank=%d rockRef=%d",
-            shot.replicaSlot, shot.tankId, tank, shot.rockRef);
-        g_BaitRocks.Erase(row);
-        return;
+        shot.disputed = true;
     }
 
     float rPos[3], rVel[3];
@@ -2169,7 +1665,6 @@ void TR_BaitRockDetonate(int tank, int rock)
     {
         shot.detonateTick = GetGameTickCount();
     }
-    shot.overshootTicks = 0;
     g_BaitRocks.SetArray(row, shot);
 }
 
@@ -2184,13 +1679,16 @@ void TR_BaitRockDestroyed(int rock)
     int detTick = g_BaitRocks.Get(row, TR_BaitRock::detonateTick);
     if (detTick > 0 || g_BaitRocks.Get(row, TR_BaitRock::hitTarget))
     {
+        if (!g_BaitRocks.Get(row, TR_BaitRock::destroyed))
+            g_BaitRocks.Set(row, GetGameTickCount(), TR_BaitRock::terminalTick);
         g_BaitRocks.Set(row, true, TR_BaitRock::destroyed);
     }
     else
     {
+        g_iStatBaitRockDeleted++;
         // 无正常 OnDetonate 的异常删除：一律仅清理状态，严禁当作骗饼成功自动处死。
         g_iStatBaitRockCancelled++;
-        TR_LogEvent("骗饼取消（无 OnDetonate 异常删除）：slot=%d throw=%d rockRef=%d",
+        TR_TraceEvent("骗饼取消（无 OnDetonate 异常删除）：slot=%d throw=%d rockRef=%d",
             g_BaitRocks.Get(row, TR_BaitRock::replicaSlot),
             g_BaitRocks.Get(row, TR_BaitRock::throwGen),
             g_BaitRocks.Get(row, TR_BaitRock::rockRef));
@@ -2215,451 +1713,235 @@ bool TR_BaitRockWaiting(int tankId, int slot)
     return false;
 }
 
-// ---------------------------------------------------------------- 判据 1：相对速度远离 + 脱离 ProximityThink 捕获球 + 满膨胀盒净距 + 完全越界
-bool TR_BaitRockHasSeparatedSurvivor(const float rPos[3], const float rVel[3],
-    bool hadPrev, const float prevPos[3], float effProxRadius,
-    float speed2D, float dirX, float dirY, int survivor, bool checkChaseSpeed)
+// Another explicit kill path or credited attacker supersedes our request.
+// Do not report its death as a bait result or retry it on the next tick.
+void TR_BaitRockOtherCause(int client)
 {
-    static const float rockMaxMins[3] = { -16.0, -16.0, -16.0 };
-    static const float rockMaxMaxs[3] = {  16.0,  16.0,  16.0 };
-
-    float sPos[3], sMins[3], sMaxs[3], sCenter[3];
-    GetClientAbsOrigin(survivor, sPos);
-    GetClientMins(survivor, sMins);
-    GetClientMaxs(survivor, sMaxs);
-
-    // 躯干中心 C_s 精确对齐引擎 CTerrorPlayer::WorldSpaceCenter()
-    sCenter[0] = sPos[0] + 0.5 * (sMins[0] + sMaxs[0]);
-    sCenter[1] = sPos[1] + 0.5 * (sMins[1] + sMaxs[1]);
-    sCenter[2] = sPos[2] + 0.5 * (sMins[2] + sMaxs[2]);
-
-    float sVel[3];
-    if (HasEntProp(survivor, Prop_Data, "m_vecAbsVelocity"))
-    {
-        GetEntPropVector(survivor, Prop_Data, "m_vecAbsVelocity", sVel);
-    }
-    else if (HasEntProp(survivor, Prop_Data, "m_vecVelocity"))
-    {
-        GetEntPropVector(survivor, Prop_Data, "m_vecVelocity", sVel);
-    }
-
-    float relX = rPos[0] - sCenter[0];
-    float relY = rPos[1] - sCenter[1];
-    float relZ = rPos[2] - sCenter[2];
-
-    float relVelX = rVel[0] - sVel[0];
-    float relVelY = rVel[1] - sVel[1];
-    float relVelZ = rVel[2] - sVel[2];
-
-    // 严格远离态：相对速度 3D/2D 点积与绝对速度 3D/2D 点积同时 > 0
-    float dotAbs3D = relX * rVel[0] + relY * rVel[1] + relZ * rVel[2];
-    float dotAbs2D = relX * rVel[0] + relY * rVel[1];
-    float dotRel3D = relX * relVelX + relY * relVelY + relZ * relVelZ;
-    float dotRel2D = relX * relVelX + relY * relVelY;
-    if (!(dotAbs3D > 0.0 && dotAbs2D > 0.0 && dotRel3D > 0.0 && dotRel2D > 0.0))
-    {
-        return false;
-    }
-
-    // 当前点与本帧位移线段 [prevPos, rPos] 完全脱离引擎 CTankRock::ProximityThink 邻近引爆捕获球
-    if (!(GetVectorDistance(rPos, sCenter) > (effProxRadius + TR_BAIT_ROCK_PROX_MARGIN)))
-    {
-        return false;
-    }
-    if (hadPrev && !(TR_PointToSegmentDist3D(sCenter, prevPos, rPos) > (effProxRadius + TR_BAIT_ROCK_SEG_PROX_MARGIN)))
-    {
-        return false;
-    }
-
-    // 保守按石头满膨胀最大半宽 16.0u 计算与生还者真实 AABB 的 3D 边缘净距 >= 24.0u
-    float edge3D = TR_ComputeAABBEdgeDistance(rPos, rockMaxMins, rockMaxMaxs, sPos, sMins, sMaxs);
-    if (edge3D < TR_BAIT_ROCK_OVERSHOOT_MIN_EDGE3D)
-    {
-        return false;
-    }
-
-    if (checkChaseSpeed)
-    {
-        float survChaseSpeed = sVel[0] * dirX + sVel[1] * dirY;
-        if (!(speed2D > survChaseSpeed + TR_BAIT_ROCK_OVERSHOOT_CHASE_GAP))
-        {
-            return false;
-        }
-    }
-
-    // 沿水平飞行单位向量 dir2D，满膨胀后沿完全越过生还者 AABB 最前沿外加 24.0u 安全裕量
-    float halfX = 0.5 * (sMaxs[0] - sMins[0]);
-    float halfY = 0.5 * (sMaxs[1] - sMins[1]);
-    float survHalfProj = halfX * FloatAbs(dirX) + halfY * FloatAbs(dirY);
-    float rockMaxHalfProj = TR_BAIT_ROCK_MAX_HALF_WIDTH * (FloatAbs(dirX) + FloatAbs(dirY));
-    float proj = relX * dirX + relY * dirY;
-    if (!(proj > (survHalfProj + rockMaxHalfProj + TR_BAIT_ROCK_OVERSHOOT_MARGIN)))
-    {
-        return false;
-    }
-
-    return true;
+    if (client > 0 && client <= MaxClients) g_BaitRequest[client] = 0;
 }
 
-bool TR_BaitRockCheckOvershoot(const TR_BaitRock shot, int tick, int target,
-    const float rPos[3], const float rVel[3], bool hadPrev, const float prevPos[3], float &outSpeed2D)
+void TR_BaitRockForgetRequest(const TR_BaitRock shot)
 {
-    outSpeed2D = SquareRoot(rVel[0] * rVel[0] + rVel[1] * rVel[1]);
-    if (tick < (shot.releaseTick + TR_BAIT_ROCK_OVERSHOOT_MIN_TICKS) || shot.preTouchTick != 0)
-    {
-        return false;
-    }
-    if (!(outSpeed2D > TR_BAIT_ROCK_OVERSHOOT_MIN_SPD2D))
-    {
-        return false;
-    }
-
-    float effProxRadius = TR_BaitRockEffectiveProxRadius();
-    float safeSphereRad = effProxRadius + TR_BAIT_ROCK_PROX_MARGIN;
-    float dirX = rVel[0] / outSpeed2D;
-    float dirY = rVel[1] / outSpeed2D;
-    if (!TR_BaitRockHasSeparatedSurvivor(rPos, rVel, hadPrev, prevPos, effProxRadius, outSpeed2D, dirX, dirY, target, true))
-    {
-        return false;
-    }
-
-    // 多人同场近身保护：遍历所有其他存活生还者（真人与 Bot），若仍在 ProximityThink 安全球或 64u 边缘距内且未完全分离，暂缓越界处死
-    static const float rockMaxMins[3] = { -16.0, -16.0, -16.0 };
-    static const float rockMaxMaxs[3] = {  16.0,  16.0,  16.0 };
-    for (int c = 1; c <= MaxClients; c++)
-    {
-        if (c == target || !TR_IsSurvivor(c))
-        {
-            continue;
-        }
-        float oPos[3], oMins[3], oMaxs[3], oCenter[3];
-        GetClientAbsOrigin(c, oPos);
-        GetClientMins(c, oMins);
-        GetClientMaxs(c, oMaxs);
-        oCenter[0] = oPos[0] + 0.5 * (oMins[0] + oMaxs[0]);
-        oCenter[1] = oPos[1] + 0.5 * (oMins[1] + oMaxs[1]);
-        oCenter[2] = oPos[2] + 0.5 * (oMins[2] + oMaxs[2]);
-        float nearEdge = TR_ComputeAABBEdgeDistance(rPos, rockMaxMins, rockMaxMaxs, oPos, oMins, oMaxs);
-        if ((GetVectorDistance(rPos, oCenter) <= safeSphereRad || nearEdge < TR_BAIT_ROCK_MAX_EDGE_DIST)
-            && !TR_BaitRockHasSeparatedSurvivor(rPos, rVel, hadPrev, prevPos, effProxRadius, outSpeed2D, dirX, dirY, c, true))
-        {
-            return false;
-        }
-    }
-
-    return true;
+    if (!shot.tries || shot.replicaSlot >= 0) return;
+    int client = GetClientOfUserId(shot.tankId);
+    if (client > 0 && g_BaitRequest[client] == shot.throwGen) g_BaitRequest[client] = 0;
 }
 
-void TR_BaitRockReasonTag(int reason, char[] buffer, int maxlen)
+void TR_BaitRockConfirmed(bool replica)
 {
-    switch (reason)
+    if (replica) g_iStatBaitRockSlaysReplica++;
+    else g_iStatBaitRockSlaysNative++;
+    g_iStatBaitRockSlayDetonate++;
+}
+
+bool TR_BaitRockSameBot(const TR_BaitRock shot, int client)
+{
+    return client > 0 && client <= MaxClients && IsClientInGame(client)
+        && shot.roundGen == g_RockRoundGen && GetClientFromSerial(shot.tankSerial) == client
+        && GetClientUserId(client) == shot.tankId && IsFakeClient(client)
+        && GetClientTeam(client) == 3 && GetEntProp(client, Prop_Send, "m_zombieClass") == 8
+        && g_RockClientLife[client] == shot.tankEpoch && g_iTankLifeGen[client] == shot.tankLife;
+}
+
+bool TR_BaitRockObservedDead(const TR_BaitRock shot, int client)
+{
+    return shot.tries > 0 && !shot.disputed && !shot.hitTarget && TR_BaitRockSameBot(shot, client) && !IsPlayerAlive(client);
+}
+
+bool TR_BaitRockValidOwner(const TR_BaitRock shot, int tank)
+{
+    int slot = shot.replicaSlot;
+    if (slot < 0)
+        return TR_BaitRockSameBot(shot, tank) && TR_CanNativeTankReleaseSlot(tank)
+            && (!HasEntProp(tank, Prop_Send, "m_isIncapacitated") || !GetEntProp(tank, Prop_Send, "m_isIncapacitated"));
+    return slot < TR_BAIT_REPLICA_SLOTS && tank > MaxClients && IsValidEntity(tank)
+        && g_TCEntityRefs[slot] == shot.tankId && g_TCActorBirths[slot] == shot.tankLife
+        && TC_CombatHealth(slot) > 0;
+}
+
+bool TR_BaitRockMayFinishKill(int tank, int generation)
+{
+    if (!TR_BaitRockEnabled() || g_BaitRequest[tank] != generation) return false;
+    int row = g_BaitRocks.FindValue(generation, TR_BaitRock::throwGen);
+    if (row < 0) return false;
+    TR_BaitRock shot;
+    g_BaitRocks.GetArray(row, shot);
+    return !shot.hitTarget && !shot.disputed && TR_BaitRockValidOwner(shot, tank)
+        && TR_BaitRockTargetValid(GetClientOfUserId(shot.targetUid), shot.targetLife, shot.targetWasIncap);
+}
+
+// Removal may be deferred. Never issue an input against a recycled slot.
+void TR_BaitRockObserveRemoval(int slot, int tick)
+{
+    int ref = g_BaitRemovedRef[slot];
+    if (!ref) return;
+    if (EntRefToEntIndex(ref) == INVALID_ENT_REFERENCE && g_TCEntityRefs[slot] != ref)
     {
-        case TR_BAIT_ROCK_SLAY_OVERSHOOT: strcopy(buffer, maxlen, "判据1·完全越界背离3tick");
-        default:                          strcopy(buffer, maxlen, "判据2·OnDetonate碎裂确认");
+        TR_BaitRockConfirmed(true);
+        g_BaitRemovedRef[slot] = 0;
+    }
+    else if (tick > g_BaitRemovedTick[slot] + TR_BAIT_ROCK_DESTROY_GRACE_TICKS)
+    {
+        g_iStatBaitRockUnconfirmed++;
+        g_BaitRemovedRef[slot] = 0;
     }
 }
 
-void TR_BaitRockRecordReasonStat(int reason)
+void TR_BaitRockCancelRow(int row, const TR_BaitRock shot)
 {
-    switch (reason)
+    TR_BaitRockForgetRequest(shot);
+    if (shot.hitTarget) g_iStatBaitRockBlockedHit++;
+    else g_iStatBaitRockCancelled++;
+    g_BaitRocks.Erase(row);
+}
+
+void TR_BaitRockSettle(int row, int tick)
+{
+    TR_BaitRockPollKnockdownForRow(row);
+    TR_BaitRock shot;
+    g_BaitRocks.GetArray(row, shot);
+    int slot = shot.replicaSlot;
+    int tank = slot < 0 ? GetClientOfUserId(shot.tankId) : EntRefToEntIndex(shot.tankId);
+    if (shot.hitTarget)
     {
-        case TR_BAIT_ROCK_SLAY_OVERSHOOT: g_iStatBaitRockSlayOvershoot++;
-        default:                          g_iStatBaitRockSlayDetonate++;
+        TR_BaitRockCancelRow(row, shot);
+        return;
     }
+    if (slot < 0 && tank > 0 && g_BaitRequest[tank] == shot.throwGen && TR_BaitRockObservedDead(shot, tank))
+    {
+        TR_BaitRockConfirmed(false);
+        TR_BaitRockForgetRequest(shot);
+        g_BaitRocks.Erase(row);
+        return;
+    }
+
+    int rock = EntRefToEntIndex(shot.rockRef);
+    bool live = rock > MaxClients && IsValidEntity(rock);
+    int target = GetClientOfUserId(shot.targetUid);
+    if (shot.roundGen != g_RockRoundGen || !TR_BaitRockValidOwner(shot, tank)
+        || !TR_BaitRockTargetValid(target, shot.targetLife, shot.targetWasIncap))
+    {
+        g_iStatBaitRockInvalid++;
+    }
+    else if (slot < 0 && shot.tries && g_BaitRequest[tank] != shot.throwGen) g_iStatBaitRockInvalid++;
+    else if (!(GetEngineTime() < shot.expires)) g_iStatBaitRockTimeout++;
+    else if (!shot.detonateTick)
+    {
+        if (live)
+        {
+            int owner = TR_BaitRockGetThrower(rock);
+            if (slot < 0 ? owner == tank : owner <= 0) return;
+            g_iStatBaitRockUnknown++;
+        }
+        else g_iStatBaitRockDeleted++;
+    }
+    else if (live)
+    {
+        if (tick <= shot.detonateTick + TR_BAIT_ROCK_DESTROY_GRACE_TICKS) return;
+        g_iStatBaitRockNoEnd++;
+    }
+    else
+    {
+        // Some OnEntityDestroyed callbacks no longer expose a valid handle.
+        // Start the same grace period at the first observed disappearance.
+        if (!shot.terminalTick)
+        {
+            g_BaitRocks.Set(row, tick, TR_BaitRock::terminalTick);
+            return;
+        }
+        if (tick <= shot.terminalTick + TR_BAIT_ROCK_DESTROY_GRACE_TICKS) return;
+        if (shot.disputed) g_iStatBaitRockUnknown++;
+        else if (slot >= 0)
+        {
+            if (g_BaitRemovedRef[slot]) return;
+            g_iStatBaitRockVerdicts++;
+            g_iStatBaitRockRequests++;
+            g_BaitRocks.Erase(row);
+            g_BaitRemovedRef[slot] = shot.tankId;
+            g_BaitRemovedTick[slot] = tick;
+            TC_RemoveReplica(slot);
+            TR_BaitRockObserveRemoval(slot, tick);
+            return;
+        }
+        else if (g_BaitRequest[tank] && g_BaitRequest[tank] != shot.throwGen)
+        {
+            // Another miss of this same life already owns a bounded request.
+            g_iStatBaitRockInvalid++;
+        }
+        else
+        {
+            if (shot.tries && tick < shot.requestedAt + 2) return;
+            if (shot.tries < 2)
+            {
+                if (!shot.tries) g_iStatBaitRockVerdicts++;
+                shot.tries++;
+                shot.requestedAt = tick;
+                g_BaitRocks.SetArray(row, shot);
+                g_BaitRequest[tank] = shot.throwGen;
+                g_iStatBaitRockRequests++;
+                // Death may synchronously erase this and other rows. Only
+                // actual death of the original bot can confirm the request.
+                bool returned = TR_KillTank(tank, "骗饼处死", true, shot.throwGen);
+                if (g_BaitRequest[tank] != shot.throwGen) return;
+                if (returned && TR_BaitRockObservedDead(shot, tank))
+                {
+                    TR_BaitRockConfirmed(false);
+                    TR_BaitRockForgetRequest(shot);
+                    int current = TR_BaitRockFindByRef(shot.rockRef);
+                    if (current >= 0 && g_BaitRocks.Get(current, TR_BaitRock::throwGen) == shot.throwGen)
+                        g_BaitRocks.Erase(current);
+                }
+                return;
+            }
+            g_iStatBaitRockUnconfirmed++;
+        }
+    }
+    TR_BaitRockCancelRow(row, shot);
 }
 
 void TR_BaitRockFrame()
 {
+    // A native error can unwind the calling frame. Never latch the guard
+    // beyond its tick. Normal synchronous callbacks cannot run a second pass.
+    if (g_BaitSettling && g_BaitSettlementTick == GetGameTickCount()) return;
+    g_BaitSettlementTick = GetGameTickCount();
+    g_BaitSettling = true;
+    TR_ReleasePoll();
     g_iBounceStackDepth = 0;
-    g_iActiveDamageRockRef = INVALID_ENT_REFERENCE;
-    g_iActiveDamageVictim = 0;
-    g_iActiveDamageTick = 0;
-    if (TR_IsMapRunning() && !g_bMapEnding)
-    {
-        g_fBaitRockLastFrameGameTime = GetGameTime();
-    }
-
-    // 无论当前是否有活跃骗饼候选或开关是否刚切换，每帧优先轮询并回收延迟快踢死亡 AI Tank 槽位。
+    g_BaitDamageDepth = 0;
+    if (TR_IsMapRunning() && !g_bMapEnding) g_fBaitRockLastFrameGameTime = GetGameTime();
     TR_BaitRockPollDeferredKicks();
 
-    if (g_BaitRocks == null || !g_BaitRocks.Length)
-    {
-        return;
-    }
-    if (!TR_BaitRockEnabled())
-    {
-        TR_BaitRockReset();
-        return;
-    }
-
     int tick = GetGameTickCount();
-    float engNow = GetEngineTime();
-    float gameNow = g_fBaitRockLastFrameGameTime > 0.0 ? g_fBaitRockLastFrameGameTime : GetGameTime();
+    for (int slot = 0; slot < TR_BAIT_REPLICA_SLOTS; slot++)
+        if (g_BaitRemovedRef[slot]) TR_BaitRockObserveRemoval(slot, tick);
 
-    // 先完成状态表结算与移除，再执行处死，防止处死回调（player_death -> NewLife）在遍历途中修改数组索引。
-    int slaySlot[64];
-    int slayTankId[64];
-    int slayTankLife[64];
-    int slayThrowGen[64];
-    int slayRockRef[64];
-    int slayTargetUid[64];
-    int slayReason[64];
-    bool slayInFlight[64];
-    int slayCount = 0;
-
-    for (int i = g_BaitRocks.Length - 1; i >= 0; i--)
+    if (TR_BaitRockPendingCount() && !TR_BaitRockEnabled()) TR_BaitRockReset();
+    int generation = g_RockRoundGen;
+    // No detached verdict list or 64-entry cap. A callback can mark, clear
+    // or replace any remaining row. Re-read it immediately before execution.
+    for (int i = TR_BaitRockPendingCount() - 1; i >= 0 && generation == g_RockRoundGen; i--)
     {
-        // 每帧先执行通道 4 击飞状态轮询复核（覆盖飞行中与 OnDetonate 结算窗口期）
-        TR_BaitRockPollKnockdownForRow(i);
-
-        TR_BaitRock shot;
-        g_BaitRocks.GetArray(i, shot);
-
-        int slot = shot.replicaSlot;
-        int target = shot.targetUid > 0 ? GetClientOfUserId(shot.targetUid) : 0;
-        int tank = slot < 0 ? GetClientOfUserId(shot.tankId) : EntRefToEntIndex(shot.tankId);
-
-        // 命中否决已触发：立即结案免死并移出待决表，绝不处死该 Tank
-        if (shot.hitTarget)
-        {
-            g_BaitRocks.Erase(i);
-            g_iStatBaitRockBlockedHit++;
-            TR_LogEvent("骗饼不处死（已命中生还者结案）：slot=%d throw=%d rockRef=%d targetUid=%d hitUid=%d",
-                slot, shot.throwGen, shot.rockRef, shot.targetUid, shot.hitVictimUid);
-            continue;
-        }
-
-        bool expired = !(engNow < shot.expires);
-        bool valid = shot.roundGen == g_RockRoundGen && !expired
-            && TR_BaitRockTargetValid(target, shot.targetLife, shot.targetWasIncap);
-        if (slot < 0)
-        {
-            valid = valid && TR_IsAiTank(tank) && g_iTankLifeGen[tank] == shot.tankLife;
-        }
-        else
-        {
-            valid = valid && slot >= 0 && slot < TR_BAIT_REPLICA_SLOTS
-                && tank > MaxClients && g_TCEntityRefs[slot] == shot.tankId
-                && g_TCActorBirths[slot] == shot.tankLife && TC_CombatHealth(slot) > 0;
-        }
-
-        int rockEnt = EntRefToEntIndex(shot.rockRef);
-        bool rockAlive = (rockEnt != INVALID_ENT_REFERENCE && IsValidEntity(rockEnt));
-
-        if (!valid)
-        {
-            g_BaitRocks.Erase(i);
-            g_iStatBaitRockCancelled++;
-            TR_LogEvent("骗饼清理（状态失效/超时/中途倒地）：slot=%d throw=%d rockRef=%d expired=%d detonate=%d",
-                slot, shot.throwGen, shot.rockRef, expired ? 1 : 0, shot.detonateTick);
-            continue;
-        }
-
-        // 路径 1：在飞实时越界裁决路径（尚未收到 OnDetonate）
-        if (shot.detonateTick == 0)
-        {
-            if (!rockAlive)
-            {
-                // 实体已消失但从未收到 OnDetonate：异常删除兜底，安全取消不处死。
-                g_BaitRocks.Erase(i);
-                g_iStatBaitRockCancelled++;
-                TR_LogEvent("骗饼取消（实体消失无 OnDetonate）：slot=%d throw=%d rockRef=%d",
-                    slot, shot.throwGen, shot.rockRef);
-                continue;
-            }
-
-            bool dirty = false;
-            // 若曾发生未引爆的擦边假碰（如安全屋防穿门拦截），保留接触当帧及次帧结算窗口后恢复无待决接触，越界计数从 0 重算
-            if (shot.preTouchTick > 0 && tick > shot.preTouchTick + 1)
-            {
-                shot.preTouchTick = 0;
-                shot.overshootTicks = 0;
-                dirty = true;
-            }
-
-            bool hadPrev = shot.hasLastPos;
-            float prevPos[3];
-            prevPos[0] = shot.lastRockPos[0];
-            prevPos[1] = shot.lastRockPos[1];
-            prevPos[2] = shot.lastRockPos[2];
-
-            float rPos[3], rVel[3];
-            bool hasKinematics = TR_BaitRockReadKinematics(rockEnt, rPos, rVel);
-
-            if (tick > shot.lastEvalTick)
-            {
-                shot.lastEvalTick = tick;
-                dirty = true;
-
-                float speed2D = 0.0;
-                if (hasKinematics && TR_BaitRockCheckOvershoot(shot, tick, target, rPos, rVel, hadPrev, prevPos, speed2D))
-                {
-                    shot.overshootTicks++;
-                    if (shot.overshootTicks >= TR_BAIT_ROCK_OVERSHOOT_TICKS_REQ)
-                    {
-                        float flySec = engNow - shot.releaseEngineTime;
-                        if (flySec < 0.0) flySec = 0.0;
-                        g_BaitRocks.Erase(i);
-                        TR_LogEvent("骗饼判据1越界确认：slot=%d throw=%d rockRef=%d fly=%.3fs flyTicks=%d spd2D=%.1f overTicks=%d",
-                            slot, shot.throwGen, shot.rockRef, flySec, tick - shot.releaseTick, speed2D, shot.overshootTicks);
-                        if (slayCount < sizeof(slaySlot))
-                        {
-                            slaySlot[slayCount] = slot;
-                            slayTankId[slayCount] = shot.tankId;
-                            slayTankLife[slayCount] = shot.tankLife;
-                            slayThrowGen[slayCount] = shot.throwGen;
-                            slayRockRef[slayCount] = shot.rockRef;
-                            slayTargetUid[slayCount] = shot.targetUid;
-                            slayReason[slayCount] = TR_BAIT_ROCK_SLAY_OVERSHOOT;
-                            slayInFlight[slayCount] = true;
-                            slayCount++;
-                        }
-                        continue;
-                    }
-                }
-                else
-                {
-                    shot.overshootTicks = 0;
-                }
-            }
-
-            if (hasKinematics)
-            {
-                shot.hasLastPos = true;
-                shot.lastRockPos[0] = rPos[0];
-                shot.lastRockPos[1] = rPos[1];
-                shot.lastRockPos[2] = rPos[2];
-                dirty = true;
-            }
-
-            if (dirty)
-            {
-                g_BaitRocks.SetArray(i, shot);
-            }
-            continue;
-        }
-
-        // 路径 2（判据 2）：已收到 OnDetonate，等待次帧及实体销毁确认窗口，确保全部接触/伤害/事件/击飞结算完毕
-        if (tick <= shot.detonateTick)
-        {
-            continue;
-        }
-        if (!shot.destroyed && rockAlive && (tick - shot.detonateTick) <= TR_BAIT_ROCK_DESTROY_GRACE_TICKS)
-        {
-            continue;
-        }
-
-        // 销毁结案前最后复核一次通道 4 击飞与早到命中缓冲
-        int lateEarlyUid = 0;
-        char lateEarlySrc[32];
-        bool lateEarlyHit = TR_BaitRockCheckEarlyHit(shot.rockRef, slot < 0 ? shot.tankId : 0, slot, shot.releaseTick,
-            lateEarlyUid, lateEarlySrc, sizeof(lateEarlySrc));
-        if (lateEarlyHit || TR_BaitRockPollKnockdownForRow(i))
-        {
-            g_BaitRocks.Erase(i);
-            g_iStatBaitRockBlockedHit++;
-            TR_LogEvent("骗饼不处死（OnDetonate 终审复核命中）：slot=%d throw=%d rockRef=%d targetUid=%d early=%d",
-                slot, shot.throwGen, shot.rockRef, shot.targetUid, lateEarlyHit ? 1 : 0);
-            continue;
-        }
-
-        g_BaitRocks.Erase(i);
-        bool confirmedDestroyed = shot.destroyed || !rockAlive;
-        TR_LogEvent("骗饼结算（判据2·OnDetonate）：slot=%d throw=%d rockRef=%d detonate=%d destroyed=%d rockAlive=%d hit=%d",
-            slot, shot.throwGen, shot.rockRef, shot.detonateTick, shot.destroyed ? 1 : 0, rockAlive ? 1 : 0, shot.hitTarget ? 1 : 0);
-
-        if (!confirmedDestroyed)
-        {
-            g_iStatBaitRockCancelled++;
-            TR_LogEvent("骗饼取消（OnDetonate 后实体仍存活，归因不明）：slot=%d throw=%d rockRef=%d",
-                slot, shot.throwGen, shot.rockRef);
-            continue;
-        }
-
-        if (slayCount < sizeof(slaySlot))
-        {
-            slaySlot[slayCount] = slot;
-            slayTankId[slayCount] = shot.tankId;
-            slayTankLife[slayCount] = shot.tankLife;
-            slayThrowGen[slayCount] = shot.throwGen;
-            slayRockRef[slayCount] = shot.rockRef;
-            slayTargetUid[slayCount] = shot.targetUid;
-            slayReason[slayCount] = TR_BAIT_ROCK_SLAY_DETONATE;
-            slayInFlight[slayCount] = false;
-            slayCount++;
-        }
+        if (i >= g_BaitRocks.Length) continue;
+        TR_BaitRockSettle(i, tick);
     }
+    g_BaitSettling = false;
+}
 
-    for (int k = 0; k < slayCount; k++)
+void TR_BaitRockReport(int client, File file)
+{
+    if (file == null)
     {
-        int slot = slaySlot[k];
-        char reasonText[48];
-        TR_BaitRockReasonTag(slayReason[k], reasonText, sizeof(reasonText));
-
-        if (slot < 0)
-        {
-            int uid = slayTankId[k];
-            int tank = GetClientOfUserId(uid);
-            if (!TR_IsAiTank(tank) || g_iTankLifeGen[tank] != slayTankLife[k])
-            {
-                continue;
-            }
-
-            // 处死前登记该原版 AI Tank 全部仍在飞的关联原石，待原石 OnDetonate/销毁或 5.0s 超时后再快踢释放槽位
-            float deferExpire = gameNow + TR_BAIT_ROCK_DEFER_KICK_TTL;
-            for (int m = k; m < slayCount; m++)
-            {
-                if (slaySlot[m] < 0 && slayTankId[m] == uid && slayInFlight[m])
-                {
-                    TR_BaitRockAddDeferredKick(uid, slayRockRef[m], deferExpire);
-                }
-            }
-            for (int r = 0; r < g_BaitRocks.Length; r++)
-            {
-                if (g_BaitRocks.Get(r, TR_BaitRock::replicaSlot) < 0
-                    && g_BaitRocks.Get(r, TR_BaitRock::tankId) == uid
-                    && g_BaitRocks.Get(r, TR_BaitRock::detonateTick) == 0)
-                {
-                    TR_BaitRockAddDeferredKick(uid, g_BaitRocks.Get(r, TR_BaitRock::rockRef), deferExpire);
-                }
-            }
-            int lastRef = g_iTankRockLastRef[tank];
-            if (lastRef != 0 && lastRef != INVALID_ENT_REFERENCE && (slayInFlight[k] || lastRef != slayRockRef[k]))
-            {
-                int lastEnt = EntRefToEntIndex(lastRef);
-                if (lastEnt > MaxClients && IsValidEntity(lastEnt) && TR_BaitRockGetThrower(lastEnt) == tank)
-                {
-                    TR_BaitRockAddDeferredKick(uid, lastRef, deferExpire);
-                }
-            }
-
-            bool deferKick = TR_BaitRockHasDeferredKick(uid);
-            g_iStatBaitRockSlaysNative++;
-            TR_BaitRockRecordReasonStat(slayReason[k]);
-            TR_Log("骗饼处死生效（原版·%s）：Tank#%d userid=%d life=%d throw=%d rockRef=%d targetUid=%d deferKick=%d",
-                reasonText, tank, uid, slayTankLife[k], slayThrowGen[k], slayRockRef[k], slayTargetUid[k], deferKick ? 1 : 0);
-            if (!TR_KillTank(tank, "骗饼处死", !deferKick) && deferKick)
-            {
-                TR_BaitRockClearDeferredKickForUser(uid);
-            }
-        }
-        else
-        {
-            int ent = EntRefToEntIndex(slayTankId[k]);
-            if (slot < 0 || slot >= TR_BAIT_REPLICA_SLOTS
-                || ent <= MaxClients || !IsValidEntity(ent)
-                || g_TCEntityRefs[slot] != slayTankId[k]
-                || g_TCActorBirths[slot] != slayTankLife[k]
-                || TC_CombatHealth(slot) <= 0)
-            {
-                continue;
-            }
-            // 容量补位 Tank 发射的石头以 worldspawn(0) 创建，立即移除补位实体后原石伤害仍 100% 保留。
-            g_iStatBaitRockSlaysReplica++;
-            TR_BaitRockRecordReasonStat(slayReason[k]);
-            TR_Log("骗饼处死生效（补位·%s）：slot=%d ent=%d life=%d throw=%d rockRef=%d targetUid=%d",
-                reasonText, slot, ent, slayTankLife[k], slayThrowGen[k], slayRockRef[k], slayTargetUid[k]);
-            TC_RemoveReplica(slot);
-        }
+        TR_Reply(client, "骗饼判罚 %d | 执行请求 %d | 复核未确认 %d | 波及旁人 %d",
+            g_iStatBaitRockVerdicts, g_iStatBaitRockRequests, g_iStatBaitRockUnconfirmed, g_iStatBaitRockOther);
+        TR_Reply(client, "资格拒绝 %d | 失效 %d | 归因不明 %d | 超时 %d | 异常删除 %d | 引爆未销毁 %d",
+            g_iStatBaitRockRejected, g_iStatBaitRockInvalid, g_iStatBaitRockUnknown,
+            g_iStatBaitRockTimeout, g_iStatBaitRockDeleted, g_iStatBaitRockNoEnd);
+        return;
     }
+    file.WriteLine("bait_rock_verdicts=%d bait_rock_requests=%d bait_rock_unconfirmed=%d bait_rock_other=%d",
+        g_iStatBaitRockVerdicts, g_iStatBaitRockRequests, g_iStatBaitRockUnconfirmed, g_iStatBaitRockOther);
+    file.WriteLine("bait_rock_rejected=%d bait_rock_invalid=%d bait_rock_unknown=%d bait_rock_timeout=%d bait_rock_deleted=%d bait_rock_no_end=%d",
+        g_iStatBaitRockRejected, g_iStatBaitRockInvalid, g_iStatBaitRockUnknown,
+        g_iStatBaitRockTimeout, g_iStatBaitRockDeleted, g_iStatBaitRockNoEnd);
 }

@@ -7,23 +7,27 @@
 // 1. 仅在 Tank Run 合作流程生效，非 Tank Run 自动休眠并恢复 survivor_limit 与 director_afk_timeout。
 // 2. 清理空出、未被真人占用/预约的幸存者 Bot；绝不碰感染者、Tank 或容量替身。
 // 3. 实证（server.dll 0x1026d5f0 与隔离服验证）：合作团灭判定要求 totalSurvivors != 0 && standingSurvivors == 0；
-//    因此在清零前先清理已死亡的无主 Bot，使最后一名真人挂机转旁观或离队时可精准踢除对应 Bot 归零而不触发误团灭，
+//    因此在清零前先清理已死亡的无主 Bot，使最后一名真人离队时可精准踢除对应 Bot 归零而不触发误团灭，
 //    后续玩家入队或 !jg/!join/jointeam 2 仍可通过 L4D2Direct_AddSurvivorBot 从 0 幸存者正常按需补位。
 // 4. 在线真人的 AFK/Idle 替身保护持续至挂机倒计时结束并安全解绑为止；主动普通旁观者不参与挂机计时。
 // 5. 托管原生 director_afk_timeout（调高至不小于 tankrun_afk_timeout + 120，而非置 0），
 //    既防止原生 45s 自动闲置抢跑，又完整保留玩家手动使用游戏“闲置（go_away_from_keyboard）”功能。
-// 6. 挂机满阈值后启动仅本人可见的 10 秒逐秒中心提示倒计时，期间有实质操作或主动取回控制立即取消；
+// 6. 还有可玩真人队友时才计时，挂机满阈值后启动仅本人可见的 10 秒倒计时，操作或取回控制立即取消；
 //    归零后转入真正旁观、清除 m_humanSpectatorUserID/EntIndex 绑定并精准移除对应 Bot（无确认归属绝不乱踢）。
 // 7. 并发加入 FIFO 序列化、满槽含 AFK 预约计入、客户端池上限严格护栏、独立版与内嵌版防冲突自动接管。
 
 #if !defined TR_EMBEDDED_HUMAN_SEATS
 #pragma semicolon 1
 #pragma newdecls required
+#pragma dynamic 8192 // Fixed 32 KiB stack/heap budget across spcomp processes.
 
+#include "tankrun/tr_version.inc"
 #include <sourcemod>
 #include <sdktools>
 #include <left4dhooks>
 #endif
+
+#include "tankrun/tr_providers.inc"
 
 #define HS_TEAM_UNASSIGNED 0
 #define HS_TEAM_SPECTATOR  1
@@ -31,7 +35,6 @@
 #define HS_EXPANDED_SURVIVORS 8
 #define HS_AFK_COUNTDOWN_SECONDS 10
 #define HS_AFK_ACTIVE_BUTTONS (IN_ATTACK | IN_ATTACK2 | IN_JUMP | IN_DUCK | IN_FORWARD | IN_BACK | IN_MOVELEFT | IN_MOVERIGHT | IN_USE | IN_RELOAD | IN_SPEED | IN_ZOOM)
-#define HS_VERSION "1.3.0"
 
 #if !defined TR_EMBEDDED_HUMAN_SEATS
 public Plugin myinfo =
@@ -39,7 +42,7 @@ public Plugin myinfo =
     name = "Tank Run Human Survivor Seats",
     author = "Tank Run project",
     description = "Keeps Tank Run survivor seats human-only with safe on-demand bot handoffs and private AFK countdown",
-    version = HS_VERSION,
+    version = TR_VERSION,
     url = ""
 };
 #endif
@@ -47,37 +50,71 @@ public Plugin myinfo =
 enum struct HS_JoinRequest
 {
     int userid;
+    int serial;
+    int request;
+    bool starter;
     int resumeBot;
     float requestedAt;
     float deadline;
 }
 
+// player_team can consume the queue entry inside TakeOverBot. Keep proof of
+// this one issued takeover independent of both the FIFO and its next user.
+enum struct HS_Deployment
+{
+    int request;
+    int userid;
+    int serial;
+    int botUid;
+    int botSerial;
+    int initialSlot[2];
+    int round;
+    int life;
+    bool spawned;
+    bool accepted;
+    bool replaced;
+    bool finished;
+    float deadline;
+}
+
+HS_Deployment g_HS_Deploy[MAXPLAYERS + 1];
+int g_HS_Life[MAXPLAYERS + 1];
+bool g_HS_Played[MAXPLAYERS + 1];
+int g_HS_Round;
+int g_HS_NextRequest;
+int g_HS_ActiveRequest;
+
 ConVar g_HS_Enabled;
 ConVar g_HS_AfkTimeout;
 ConVar g_HS_Mode;
 ConVar g_HS_SurvivorLimit;
+#if defined TR_EMBEDDED_HUMAN_SEATS
 ConVar g_HS_CapacityProfile;
+#endif
 ConVar g_HS_NativeAfkTimeout;
 Handle g_HS_Timer;
 #if !defined TR_EMBEDDED_HUMAN_SEATS
 bool g_HS_Late;
 #endif
 bool g_HS_YieldedToOther;
-bool g_HS_ConflictLogged;
-#if defined TR_EMBEDDED_HUMAN_SEATS
-int g_HS_LegacyUnloadAttempts;
-float g_HS_NextLegacyUnloadAt;
-#endif
 bool g_HS_Transitioning;
 float g_HS_ReadyAt;
 bool g_HS_OwnerWarning;
 bool g_HS_CapacityActive;
 bool g_HS_QueueCapacityRoster;
+int g_HS_AppliedLimit;
+#if defined TR_EMBEDDED_HUMAN_SEATS
+int g_HS_RollingPeak;
 int g_HS_PreviousSurvivorLimit;
+bool g_HS_RestoreDeferred;
 bool g_HS_HadSurvivorUpperBound;
 float g_HS_PreviousSurvivorUpperBound;
 bool g_HS_RaisedSurvivorUpperBound;
+float g_HS_AppliedUpperBound;
+#endif
 bool g_HS_ManagedNativeAfk;
+bool g_HS_NativeAfkOverridden;
+bool g_HS_AfkEligible[MAXPLAYERS + 1];
 int g_HS_SavedNativeAfk;
 int g_HS_AppliedNativeAfk;
 
@@ -122,14 +159,19 @@ public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int maxlen)
     MarkNativeAsOptional("L4D2_IsGenericCooperativeMode");
     MarkNativeAsOptional("L4D_IsInIntro");
     MarkNativeAsOptional("L4D_IsFinaleEscapeInProgress");
+    RegPluginLibrary("tankrun_seats_solo_v2");
     g_HS_Late = late;
     return APLRes_Success;
 }
 
 public void OnPluginStart() { HS_OnPluginStart(); }
-public void OnAllPluginsLoaded() { HS_CheckPluginConflict(); }
+public void OnAllPluginsLoaded() { HS_CheckPluginConflict(); HS_RegisterCommands(); }
 public void OnLibraryAdded(const char[] name) { HS_CheckPluginConflict(); }
-public void OnLibraryRemoved(const char[] name) { HS_CheckPluginConflict(); }
+public void OnLibraryRemoved(const char[] name)
+{
+    if (StrEqual(name, "left4dhooks")) HS_Suspend();
+    HS_CheckPluginConflict();
+}
 public void OnMapStart() { HS_OnMapStart(); }
 public void OnConfigsExecuted() { HS_OnConfigsExecuted(); }
 public void OnMapEnd() { HS_OnMapEnd(); }
@@ -152,128 +194,70 @@ public Action OnClientSayCommand(int client, const char[] command, const char[] 
 #endif
 
 // ---------------------------------------------------------------- 双插件防冲突检测
-#if defined TR_EMBEDDED_HUMAN_SEATS
-bool HS_FindLegacyStandaloneSeatPlugin(char[] outFile, int fileLen, char[] outVer, int verLen)
+void HS_CancelPending()
 {
-    outFile[0] = '\0';
-    outVer[0] = '\0';
-    Handle iter = GetPluginIterator();
-    if (iter == null)
+    g_HS_Round++;
+    HS_StopOperation();
+    HS_CancelAllAfkCountdowns();
+    for (int i = 1; i <= MaxClients; i++)
     {
-        return false;
+        HS_ClearRequest(i);
+        g_HS_Deploy[i].request = 0;
+        g_HS_ReplacementBotUid[i] = g_HS_ReplacementOwnerUid[i] = 0;
+        g_HS_AfkLastActive[i] = 0.0;
     }
-    Handle self = GetMyHandle();
-    char filename[PLATFORM_MAX_PATH];
-    char pluginName[128];
-    char ver[32];
-    bool found = false;
-    while (MorePlugins(iter))
+}
+
+void HS_Suspend()
+{
+    HS_CancelPending();
+    HS_RestoreNativeAfkGuard();
+    HS_RestoreSurvivorLimit();
+}
+
+#if !defined TR_EMBEDDED_HUMAN_SEATS
+public int HS_YieldV2()
+{
+    if (!g_HS_YieldedToOther)
     {
-        Handle plugin = ReadPlugin(iter);
-        if (plugin == self || GetPluginStatus(plugin) != Plugin_Running)
-        {
-            continue;
-        }
-        filename[0] = '\0';
-        pluginName[0] = '\0';
-        ver[0] = '\0';
-        GetPluginFilename(plugin, filename, sizeof(filename));
-        GetPluginInfo(plugin, PlInfo_Name, pluginName, sizeof(pluginName));
-        if (StrContains(filename, "tankrun_human_seats", false) != -1
-            || StrEqual(pluginName, "Tank Run Human Survivor Seats", false))
-        {
-            // 旧版独立插件（v1.0.0/v1.1.0 或无版本号）不包含 tankrun_human_seats_embedded 自动让权逻辑。
-            GetPluginInfo(plugin, PlInfo_Version, ver, sizeof(ver));
-            if (ver[0] == '\0' || StrEqual(ver, "1.0.0") || StrEqual(ver, "1.1.0"))
-            {
-                strcopy(outFile, fileLen, filename);
-                strcopy(outVer, verLen, ver[0] != '\0' ? ver : "unknown");
-                found = true;
-                break;
-            }
-        }
+        g_HS_YieldedToOther = true;
+        HS_Suspend();
+        LogMessage("[HumanSeats] Standalone paused. Keep one provider and cold restart to reactivate.");
     }
-    delete iter;
-    return found;
+    return 1;
 }
 #endif
 
 void HS_CheckPluginConflict()
 {
+    if (g_HS_YieldedToOther) return;
 #if defined TR_EMBEDDED_HUMAN_SEATS
-    char legacyFile[PLATFORM_MAX_PATH];
-    char legacyVer[32];
-    bool hasLegacy = HS_FindLegacyStandaloneSeatPlugin(legacyFile, sizeof(legacyFile), legacyVer, sizeof(legacyVer));
-    if (hasLegacy)
-    {
-        if (!g_HS_YieldedToOther)
-        {
-            g_HS_YieldedToOther = true;
-            HS_CancelAllAfkCountdowns();
-            HS_RestoreNativeAfkGuard();
-            HS_RestoreSurvivorLimit();
-            HS_StopOperation();
-        }
-        float now = GetGameTime();
-        if (g_HS_LegacyUnloadAttempts < 2 && now >= g_HS_NextLegacyUnloadAt)
-        {
-            g_HS_LegacyUnloadAttempts++;
-            g_HS_NextLegacyUnloadAt = now + 1.0;
-            LogMessage("[HumanSeats] Detected legacy standalone '%s' (v%s) superseded by embedded Tank Run Control Center seats; unloading it automatically (attempt %d/2). Please remove the old .smx file from addons/sourcemod/plugins/.",
-                legacyFile, legacyVer, g_HS_LegacyUnloadAttempts);
-            PrintToServer("[TankRun][HumanSeats] Auto-unloading legacy standalone '%s' (v%s) so embedded seats & AFK countdown can take over.",
-                legacyFile, legacyVer);
-            ServerCommand("sm plugins unload \"%s\"", legacyFile);
-        }
-        else if (g_HS_LegacyUnloadAttempts >= 2 && !g_HS_ConflictLogged)
-        {
-            g_HS_ConflictLogged = true;
-            LogError("[HumanSeats] Legacy standalone '%s' (v%s) is still running after unload attempts! Embedded seats & AFK countdown remain paused to prevent dual-plugin conflict; delete '%s' and reload.",
-                legacyFile, legacyVer, legacyFile);
-        }
-    }
-    else if (g_HS_YieldedToOther)
-    {
-        g_HS_YieldedToOther = false;
-        g_HS_ConflictLogged = false;
-        g_HS_LegacyUnloadAttempts = 0;
-        g_HS_NextLegacyUnloadAt = 0.0;
-        LogMessage("[HumanSeats] Legacy standalone seat plugin unloaded; embedded seat & AFK module is now active.");
-        if (HS_IsActive())
-        {
-            HS_UpdateSurvivorLimit();
-            HS_UpdateNativeAfkGuard();
-        }
-    }
+    if (!TR_ProviderConflict(true, true)) return;
+    g_HS_YieldedToOther = true;
+    HS_Suspend();
+    LogError("[HumanSeats] Unconfirmed provider. Embedded seats paused. Remove duplicate and cold restart.");
 #else
-    bool embeddedPresent = LibraryExists("tankrun_human_seats_embedded");
-    if (embeddedPresent != g_HS_YieldedToOther)
-    {
-        g_HS_YieldedToOther = embeddedPresent;
-        if (embeddedPresent)
-        {
-            HS_CancelAllAfkCountdowns();
-            HS_RestoreNativeAfkGuard();
-            HS_RestoreSurvivorLimit();
-            HS_StopOperation();
-            if (!g_HS_ConflictLogged)
-            {
-                g_HS_ConflictLogged = true;
-                LogMessage("[HumanSeats] Tank Run Control Center already embeds human seats; standalone tankrun_human_seats.smx is yielding.");
-            }
-        }
-        else
-        {
-            g_HS_ConflictLogged = false;
-            LogMessage("[HumanSeats] Embedded seat provider removed; standalone tankrun_human_seats.smx active.");
-            if (HS_IsActive())
-            {
-                HS_UpdateSurvivorLimit();
-                HS_UpdateNativeAfkGuard();
-            }
-        }
-    }
+    if (LibraryExists("tankrun_human_seats_embedded") || TR_ProviderConflict(true, false))
+        HS_YieldV2();
 #endif
+}
+
+void HS_RegisterCommands()
+{
+    if (g_HS_YieldedToOther) return;
+    if (TR_CommandFree("sm_jg")) RegConsoleCmd("sm_jg", HS_Command_JoinSeat, "Join a free human survivor seat.");
+    if (TR_CommandFree("sm_join")) RegConsoleCmd("sm_join", HS_Command_JoinSeat, "Join a free human survivor seat.");
+}
+
+public void HS_OnAfkSwitch(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    HS_CancelAllAfkCountdowns();
+    if (!convar.IntValue) HS_RestoreNativeAfkGuard();
+}
+
+public void HS_OnSwitch(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    if (!convar.BoolValue) HS_Suspend();
 }
 
 // ---------------------------------------------------------------- 生命周期
@@ -293,14 +277,20 @@ void HS_OnPluginStart()
     g_HS_SurvivorLimit = FindConVar("survivor_limit");
     g_HS_NativeAfkTimeout = FindConVar("director_afk_timeout");
 
-    RegConsoleCmd("sm_jg", HS_Command_JoinSeat, "Join a free human survivor seat.");
-    RegConsoleCmd("sm_join", HS_Command_JoinSeat, "Join a free human survivor seat.");
+    g_HS_Enabled.AddChangeHook(HS_OnSwitch);
+    g_HS_AfkTimeout.AddChangeHook(HS_OnAfkSwitch);
+#if defined TR_EMBEDDED_HUMAN_SEATS
+    g_cvEnabled.AddChangeHook(HS_OnSwitch);
+#endif
     AddCommandListener(HS_Cmd_JoinTeam, "jointeam");
     AddCommandListener(HS_Cmd_Spectate, "spectate");
 
     HookEvent("player_bot_replace", HS_Event_PlayerBotReplace, EventHookMode_Post);
     HookEvent("bot_player_replace", HS_Event_BotPlayerReplace, EventHookMode_Post);
     HookEvent("player_team", HS_Event_PlayerTeam, EventHookMode_Post);
+    HookEvent("player_death", HS_Event_Life, EventHookMode_Post);
+    HookEvent("player_spawn", HS_Event_Life, EventHookMode_Post);
+    HookEvent("player_incapacitated", HS_Event_Life, EventHookMode_Post);
     HookEvent("round_start_post_nav", HS_Event_RoundReady, EventHookMode_PostNoCopy);
     HookEvent("round_end", HS_Event_TransitionPause, EventHookMode_PostNoCopy);
     HookEvent("mission_lost", HS_Event_TransitionPause, EventHookMode_PostNoCopy);
@@ -308,7 +298,9 @@ void HS_OnPluginStart()
     HookEvent("finale_vehicle_leaving", HS_Event_TransitionPause, EventHookMode_PostNoCopy);
 
     HS_CheckPluginConflict();
-#if !defined TR_EMBEDDED_HUMAN_SEATS
+#if defined TR_EMBEDDED_HUMAN_SEATS
+    HS_RegisterCommands();
+#else
     if (g_HS_Late)
     {
         HS_StartMap();
@@ -333,31 +325,38 @@ void HS_OnConfigsExecuted()
     else
     {
         HS_RestoreNativeAfkGuard();
+        HS_RestoreSurvivorLimit();
     }
 }
 
 void HS_OnPluginEnd()
 {
     delete g_HS_Timer;
-    HS_CancelAllAfkCountdowns();
-    HS_StopOperation();
+    HS_CancelPending();
     HS_RestoreNativeAfkGuard();
     HS_RestoreSurvivorLimit();
+#if defined TR_EMBEDDED_HUMAN_SEATS
+    if (g_HS_RestoreDeferred)
+        LogMessage("[HumanSeats] Kept survivor_limit at %d on unload to protect the live team. Restore %d on an empty server.", g_HS_AppliedLimit, g_HS_PreviousSurvivorLimit);
+#endif
 }
 
 void HS_StartMap()
 {
     g_HS_Transitioning = false;
+#if defined TR_EMBEDDED_HUMAN_SEATS
+    g_HS_RollingPeak = 0;
+#endif
     g_HS_ReadyAt = GetGameTime() + 3.0;
     g_HS_OwnerWarning = false;
     g_HS_QueueCapacityRoster = true;
-    HS_StopOperation();
-    HS_CancelAllAfkCountdowns();
+    HS_CancelPending();
     float now = GetGameTime();
     for (int i = 1; i <= MaxClients; i++)
     {
         HS_ClearRequest(i);
         g_HS_EverJoined[i] = false;
+        g_HS_Played[i] = false;
         g_HS_VoluntarySpec[i] = false;
         g_HS_RetryCooldown[i] = 0.0;
         g_HS_DepartingUid[i] = 0;
@@ -368,6 +367,7 @@ void HS_StartMap()
         if (HS_IsHuman(i) && GetClientTeam(i) == HS_TEAM_SURVIVOR)
         {
             g_HS_EverJoined[i] = true;
+            g_HS_Played[i] = true;
         }
     }
     delete g_HS_Timer;
@@ -378,20 +378,19 @@ void HS_OnMapEnd()
 {
     g_HS_Transitioning = true;
     delete g_HS_Timer;
-    HS_CancelAllAfkCountdowns();
-    HS_StopOperation();
+    HS_CancelPending();
 }
 
 public void HS_Event_RoundReady(Event event, const char[] name, bool dontBroadcast)
 {
-    HS_StopOperation();
-    HS_CancelAllAfkCountdowns();
+    HS_CancelPending();
     g_HS_Transitioning = false;
     g_HS_ReadyAt = GetGameTime() + 1.0;
     g_HS_QueueCapacityRoster = true;
     float now = GetGameTime();
     for (int i = 1; i <= MaxClients; i++)
     {
+        g_HS_Played[i] = HS_IsHuman(i) && GetClientTeam(i) == HS_TEAM_SURVIVOR;
         g_HS_AfkLastActive[i] = now;
         g_HS_AfkHasAngles[i] = false;
         g_HS_AfkEvictingUid[i] = 0;
@@ -402,8 +401,7 @@ public void HS_Event_RoundReady(Event event, const char[] name, bool dontBroadca
 public void HS_Event_TransitionPause(Event event, const char[] name, bool dontBroadcast)
 {
     g_HS_Transitioning = true;
-    HS_CancelAllAfkCountdowns();
-    HS_StopOperation();
+    HS_CancelPending();
 }
 
 // ---------------------------------------------------------------- 模式与基础判断
@@ -434,6 +432,9 @@ bool HS_IsTankRunCoop()
 
 bool HS_IsActive()
 {
+#if defined TR_LAB_244
+    if (FindCommandLineParam("-tr244_lab")) return false;
+#endif
     if (g_HS_YieldedToOther || g_HS_Enabled == null || !g_HS_Enabled.BoolValue)
     {
         return false;
@@ -444,7 +445,10 @@ bool HS_IsActive()
         return false;
     }
 #endif
-    return HS_IsTankRunCoop();
+#if !defined TR_EMBEDDED_HUMAN_SEATS
+    if (LibraryExists("tankrun_human_seats_embedded")) return false;
+#endif
+    return LibraryExists("left4dhooks") && HS_IsTankRunCoop();
 }
 
 bool HS_IsHuman(int client)
@@ -572,6 +576,12 @@ void HS_UpdateNativeAfkGuard()
         desired = 180;
     }
     int current = g_HS_NativeAfkTimeout.IntValue;
+    if (g_HS_ManagedNativeAfk && current != g_HS_AppliedNativeAfk)
+    {
+        g_HS_ManagedNativeAfk = false;
+        g_HS_NativeAfkOverridden = true;
+    }
+    if (g_HS_NativeAfkOverridden) return;
     if (current > 0 && current < desired)
     {
         if (!g_HS_ManagedNativeAfk)
@@ -588,6 +598,7 @@ void HS_UpdateNativeAfkGuard()
 
 void HS_RestoreNativeAfkGuard()
 {
+    g_HS_NativeAfkOverridden = false;
     if (!g_HS_ManagedNativeAfk)
     {
         return;
@@ -604,6 +615,7 @@ void HS_RestoreNativeAfkGuard()
 // ---------------------------------------------------------------- 挂机检测、私有 10 秒倒计时与解绑踢 Bot
 void HS_ResetClientAfkState(int client, float now)
 {
+    g_HS_AfkEligible[client] = false;
     g_HS_AfkLastActive[client] = now;
     g_HS_AfkLastButtons[client] = 0;
     g_HS_AfkHasAngles[client] = false;
@@ -636,6 +648,7 @@ void HS_CancelAllAfkCountdowns()
 {
     for (int i = 1; i <= MaxClients; i++)
     {
+        g_HS_AfkEligible[i] = false;
         HS_CancelAfkCountdown(i, false);
         g_HS_AfkEvictingUid[i] = 0;
         g_HS_AfkEvictedBotUid[i] = 0;
@@ -745,6 +758,72 @@ bool HS_IsClientExemptFromAfk(int client)
     return false;
 }
 
+bool HS_Standing(int client)
+{
+    return IsPlayerAlive(client) && GetEntityMoveType(client) != MOVETYPE_NONE
+        && !(GetEntityFlags(client) & (FL_FROZEN | FL_ATCONTROLS))
+        && !GetEntProp(client, Prop_Send, "m_isIncapacitated")
+        && !GetEntProp(client, Prop_Send, "m_isHangingFromLedge");
+}
+
+bool HS_PlayingHuman(int client)
+{
+    return HS_IsHuman(client) && GetClientTeam(client) == HS_TEAM_SURVIVOR
+        && g_HS_DepartingUid[client] != GetClientUserId(client)
+        && !g_HS_AfkEvictingUid[client] && HS_Standing(client) && HS_FreeToMove(client);
+}
+
+bool HS_HasTeammate(int client)
+{
+    for (int i = 1; i <= MaxClients; i++)
+        if (i != client && HS_PlayingHuman(i)) return true;
+    return false;
+}
+
+// Rebase both edges, including a departure and return between timer ticks.
+void HS_RefreshAfkRoster(int leaving = 0)
+{
+    int count;
+    bool playing[MAXPLAYERS + 1];
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        playing[i] = i != leaving && HS_PlayingHuman(i);
+        if (playing[i]) count++;
+    }
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        bool eligible = i != leaving && HS_IsHuman(i) && count > (playing[i] ? 1 : 0);
+        if (!eligible || !g_HS_AfkEligible[i])
+        {
+            HS_CancelAfkCountdown(i, false);
+            g_HS_AfkLastActive[i] = GetGameTime();
+        }
+        g_HS_AfkEligible[i] = eligible;
+    }
+}
+
+public void HS_Event_Life(Event event, const char[] name, bool dontBroadcast)
+{
+    int client = GetClientOfUserId(event.GetInt("userid"));
+    if (!HS_IsHuman(client)) return;
+    bool spawn = StrEqual(name, "player_spawn");
+    if (spawn || StrEqual(name, "player_death"))
+    {
+        if (GetClientTeam(client) == HS_TEAM_SURVIVOR) g_HS_Played[client] = true;
+        if (!spawn) g_HS_Requests[client].starter = false;
+        g_HS_Life[client]++;
+        if (spawn && g_HS_Deploy[client].request && !g_HS_Deploy[client].spawned
+            && !g_HS_Deploy[client].finished && !g_HS_Deploy[client].replaced)
+        {
+            g_HS_Deploy[client].spawned = true;
+            g_HS_Deploy[client].life = g_HS_Life[client];
+        }
+        else g_HS_Deploy[client].request = 0;
+    }
+    if (!HS_IsActive() || g_HS_Transitioning) return;
+    HS_RefreshAfkRoster(spawn ? 0 : client);
+}
+
 void HS_ShowPrivateAfkCountdown(int client, int secondsLeft, bool isIdleBot)
 {
     if (!HS_IsHuman(client))
@@ -818,7 +897,7 @@ void HS_PurgeDeadUnownedBots(int excludeBot)
             continue;
         }
         int botUid = GetClientUserId(i);
-        if (botUid == g_HS_BotUid)
+        if (botUid == g_HS_BotUid || g_HS_RetiredBotUid[i] == botUid)
         {
             continue;
         }
@@ -841,12 +920,12 @@ void HS_PurgeDeadUnownedBots(int excludeBot)
 
 void HS_RemoveAfkTargetBot(int bot, int humanUid, const char[] reason)
 {
-    if (!HS_IsSurvivorBot(bot))
+    if (!HS_IsActive() || g_HS_Transitioning || !HS_IsSurvivorBot(bot))
     {
         return;
     }
     int botUid = GetClientUserId(bot);
-    if (botUid == g_HS_BotUid)
+    if (botUid == g_HS_BotUid || g_HS_RetiredBotUid[bot] == botUid)
     {
         LogMessage("[HumanSeats] Skipped bot removal for AFK player userid=%d: bot #%d (userid=%d) is in an active join handoff.",
             humanUid, bot, botUid);
@@ -861,6 +940,9 @@ void HS_RemoveAfkTargetBot(int bot, int humanUid, const char[] reason)
         return;
     }
     HS_PurgeDeadUnownedBots(bot);
+    if (!HS_IsActive() || g_HS_Transitioning || !HS_IsSurvivorBot(bot)
+        || GetClientUserId(bot) != botUid || HS_OwnerUserId(bot) != owner
+        || g_HS_BotUid == botUid || g_HS_RetiredBotUid[bot] == botUid) return;
     HS_UnbindBotOwner(bot);
     g_HS_RetiredBotUid[bot] = botUid;
     LogMessage("[HumanSeats] Removing AFK player's survivor bot (%s): bot userid=%d, player userid=%d.",
@@ -883,7 +965,8 @@ public void HS_Frame_FinalizeAfkEviction(any userid)
     g_HS_AfkEvictingUid[client] = 0;
     g_HS_AfkEvictedBotUid[client] = 0;
 
-    if (!HS_IsActive() || g_HS_Transitioning)
+    if (!HS_IsActive() || g_HS_Transitioning || !HS_IsHuman(client)
+        || GetClientTeam(client) != HS_TEAM_SPECTATOR || g_HS_AfkTimeout.IntValue <= 0)
     {
         return;
     }
@@ -904,7 +987,7 @@ void HS_ExecuteAfkEviction(int client, int humanUid)
     {
         return;
     }
-    if (HS_IsClientExemptFromAfk(client))
+    if (!g_HS_AfkTimeout.IntValue || HS_IsClientExemptFromAfk(client) || !HS_HasTeammate(client))
     {
         HS_OnClientActivity(client, false);
         return;
@@ -923,15 +1006,9 @@ void HS_ExecuteAfkEviction(int client, int humanUid)
     {
         HS_StopOperation();
     }
-    g_HS_StatAfkEvictions++;
-
-#if defined TR_EMBEDDED_HUMAN_SEATS
-    // 防最后一人挂机转旁观时被任何外部因素误触发团灭快进。
-    TR_FlowSuppressWipe(3.0);
-#endif
-
     if (team == HS_TEAM_SPECTATOR && ownedBot > 0)
     {
+        g_HS_StatAfkEvictions++;
         HS_RemoveAfkTargetBot(ownedBot, humanUid, "idle timeout");
         PrintCenterText(client, "你因长时间闲置已解除替身并转为普通旁观，输入 !jg 或 !join 可重新加入。");
         PrintToChat(client, "[HumanSeats] 你因长时间闲置已转为普通旁观并清理对应替身，输入 !jg 或 !join 可重新加入。");
@@ -942,7 +1019,23 @@ void HS_ExecuteAfkEviction(int client, int humanUid)
     g_HS_AfkEvictingUid[client] = humanUid;
     g_HS_AfkEvictedBotUid[client] = 0;
     ChangeClientTeam(client, HS_TEAM_SPECTATOR);
+    if (HS_IsHuman(client) && GetClientUserId(client) == humanUid
+        && GetClientTeam(client) == HS_TEAM_SURVIVOR)
+    {
+        g_HS_AfkEvictingUid[client] = g_HS_AfkEvictedBotUid[client] = 0;
+        g_HS_VoluntarySpec[client] = false;
+        HS_OnClientActivity(client, false);
+    }
+    HS_RefreshAfkRoster();
 
+    if (!HS_IsActive() || g_HS_Transitioning || !HS_IsHuman(client)
+        || GetClientUserId(client) != humanUid || GetClientTeam(client) != HS_TEAM_SPECTATOR
+        || g_HS_AfkEvictingUid[client] != humanUid) return;
+    g_HS_StatAfkEvictions++;
+#if defined TR_EMBEDDED_HUMAN_SEATS
+    // Only a verified team change can leave a transient replacement pending cleanup.
+    TR_FlowSuppressWipe(3.0);
+#endif
     int bot = g_HS_AfkEvictedBotUid[client] > 0
         ? GetClientOfUserId(g_HS_AfkEvictedBotUid[client])
         : HS_FindOwnedBot(humanUid, false);
@@ -978,8 +1071,10 @@ public Action HS_Timer_AfkCountdown(Handle timer, any userid)
         HS_CancelAfkCountdown(client, false);
         return Plugin_Stop;
     }
-    if (g_HS_AfkTimeout == null || g_HS_AfkTimeout.IntValue <= 0 || HS_IsClientExemptFromAfk(client))
+    if (g_HS_AfkTimeout == null || g_HS_AfkTimeout.IntValue <= 0 || HS_IsClientExemptFromAfk(client)
+        || !HS_HasTeammate(client))
     {
+        g_HS_AfkEligible[client] = false;
         g_HS_AfkTimer[client] = null;
         HS_CancelAfkCountdown(client, false);
         g_HS_AfkLastActive[client] = GetGameTime();
@@ -1021,6 +1116,7 @@ void HS_CheckAfkPlayers()
     }
     float now = GetGameTime();
     float threshold = float(timeout);
+    HS_RefreshAfkRoster();
     for (int client = 1; client <= MaxClients; client++)
     {
         if (!HS_IsHuman(client))
@@ -1032,7 +1128,7 @@ void HS_CheckAfkPlayers()
         int team = GetClientTeam(client);
         int ownedBot = (team == HS_TEAM_SPECTATOR) ? HS_FindOwnedBot(uid, false) : 0;
         bool monitored = (team == HS_TEAM_SURVIVOR) || (team == HS_TEAM_SPECTATOR && ownedBot > 0);
-        if (!monitored)
+        if (!monitored || !g_HS_AfkEligible[client])
         {
             // 主动普通旁观者不参与挂机倒计时。
             HS_CancelAfkCountdown(client, false);
@@ -1058,64 +1154,160 @@ void HS_CheckAfkPlayers()
 }
 
 // ---------------------------------------------------------------- 容量上限联动
+#if defined TR_EMBEDDED_HUMAN_SEATS
+// Console changes must also apply on a sleeping dedicated server. Reconcile
+// players only on the normal timer, never inside a ConVar callback.
+public void HS_OnSeatPlanChanged(ConVar cvar, const char[] previous, const char[] current)
+{
+    if (g_HS_Timer != null && !g_HS_Transitioning && !g_bMapEnding && !g_bRestoringSession && HS_IsActive())
+        HS_UpdateSurvivorLimit();
+}
+
+// The Director counts every survivor, including the dead and unclaimed Bots.
+// The admission counter counts owners only. Lowering the engine value to that
+// smaller number can displace a live player before the next reconcile.
+int HS_TeamSize()
+{
+    int count;
+    for (int i = 1; i <= MaxClients; i++)
+        if (IsClientInGame(i) && GetClientTeam(i) == HS_TEAM_SURVIVOR)
+            count++;
+    return count;
+}
+
+void HS_ReportSeatPlan(int client)
+{
+    ReplyToCommand(client, "[TankCapacity] survivor_limit=%d team=%d restore_pending=%d auto_spawn=%d",
+        g_HS_SurvivorLimit == null ? -1 : g_HS_SurvivorLimit.IntValue, HS_TeamSize(), g_HS_RestoreDeferred, g_cvAutoSpawn.BoolValue);
+}
+
+// Leave one index for the temporary survivor Bot used during a handoff.
+// sv_maxplayers controls connections independently and is never written here.
+int HS_PlayerCeiling()
+{
+    int limit = MaxClients - 1;
+    if (limit < 1) return 0;
+    if (MaxClients > 32) return TR_NativeGate() == 0 ? 1 : 0;
+    ConVar admitted = FindConVar("sv_maxplayers");
+    if (admitted != null && admitted.IntValue > 0 && admitted.IntValue < limit)
+        limit = admitted.IntValue;
+    return limit;
+}
+
+int HS_PlannedSeats()
+{
+    int request = g_cvPlayerLimit == null ? -1 : g_cvPlayerLimit.IntValue;
+    if (MaxClients > 32) return HS_PlayerCeiling();
+    if (request < 0)
+        return g_HS_CapacityProfile != null && g_HS_CapacityProfile.BoolValue ? HS_EXPANDED_SURVIVORS : 0;
+    int ceiling = HS_PlayerCeiling();
+    if (request > 0) return request < ceiling ? request : ceiling;
+    // Grow on demand rather than asking the Director for thirty Bots at map load.
+    int next = 1;
+    for (int i = 1; i <= MaxClients; i++)
+        if (HS_IsHuman(i)) next++;
+    if (next < 4) next = 4;
+    if (next < g_HS_RollingPeak) next = g_HS_RollingPeak;
+    return next < ceiling ? next : ceiling;
+}
+
+// A temporary handoff Bot already occupies a client index. Avoid retiring
+// a second Tank while the owner is taking over that very Bot.
+bool HS_HandoffInProgress()
+{
+    if (g_HS_HumanUid <= 0 || GetGameTime() >= g_HS_OperationDeadline) return false;
+    return g_HS_BotUid != 0 || g_HS_CreationRequested || GetClientCount(false) < MaxClients;
+}
+
+int HS_ReserveForPlayers()
+{
+    if (MaxClients > 32) return HS_TeamSize() > 0 ? 1 : 2;
+    if (g_cvPlayerLimit == null || g_cvPlayerLimit.IntValue < 0 || !HS_IsActive()) return 1;
+    int humans, afk;
+    int missing = HS_PlannedSeats() - HS_CountOccupiedSeats(humans, afk);
+    if (missing <= 0) return 1;
+    // Auto mode keeps the next arrival + handoff available. Fixed plans
+    // retain all promised seats. AFK owners already consume a human seat.
+    return g_cvPlayerLimit.IntValue == 0 ? 2 : missing + 1;
+}
+#endif
+
 void HS_UpdateSurvivorLimit()
 {
+#if defined TR_EMBEDDED_HUMAN_SEATS
     if (g_HS_CapacityProfile == null)
-    {
         g_HS_CapacityProfile = FindConVar("tankrun_capacity_enabled");
-    }
-    if (g_HS_CapacityProfile == null || !g_HS_CapacityProfile.BoolValue)
+    int desired = HS_PlannedSeats();
+    if (g_TCConflict || desired <= 0)
     {
         HS_RestoreSurvivorLimit();
         return;
     }
-    bool justEnabled = !g_HS_CapacityActive;
-    if (justEnabled)
+    // Changing survivor_limit down and up on every disconnect can move
+    // survivors to spectator or cause the Director to insert dead Bots.
+    // Keep this map's high water mark only while the rolling plan is active.
+    g_HS_RestoreDeferred = false;
+    g_HS_RollingPeak = g_cvPlayerLimit != null && g_cvPlayerLimit.IntValue == 0 ? desired : 0;
+    if (g_HS_SurvivorLimit != null && desired < g_HS_SurvivorLimit.IntValue && HS_TeamSize() > desired)
+        desired = g_HS_SurvivorLimit.IntValue;
+    bool changed = !g_HS_CapacityActive || desired != g_HS_AppliedLimit;
+    if (!g_HS_CapacityActive && g_HS_SurvivorLimit != null)
     {
-        g_HS_CapacityActive = true;
-        g_HS_QueueCapacityRoster = true;
-        if (g_HS_SurvivorLimit != null)
+        g_HS_PreviousSurvivorLimit = g_HS_SurvivorLimit.IntValue;
+        g_HS_HadSurvivorUpperBound = g_HS_SurvivorLimit.GetBounds(ConVarBound_Upper, g_HS_PreviousSurvivorUpperBound);
+    }
+    g_HS_CapacityActive = true;
+    g_HS_AppliedLimit = desired;
+    if (g_HS_SurvivorLimit != null)
+    {
+        float bound;
+        if (g_HS_SurvivorLimit.GetBounds(ConVarBound_Upper, bound) && bound < float(desired))
         {
-            g_HS_PreviousSurvivorLimit = g_HS_SurvivorLimit.IntValue;
-            g_HS_HadSurvivorUpperBound = g_HS_SurvivorLimit.GetBounds(ConVarBound_Upper, g_HS_PreviousSurvivorUpperBound);
-            g_HS_RaisedSurvivorUpperBound = g_HS_HadSurvivorUpperBound && g_HS_PreviousSurvivorUpperBound < float(HS_EXPANDED_SURVIVORS);
-            if (g_HS_RaisedSurvivorUpperBound)
-            {
-                g_HS_SurvivorLimit.SetBounds(ConVarBound_Upper, true, float(HS_EXPANDED_SURVIVORS));
-            }
+            g_HS_SurvivorLimit.SetBounds(ConVarBound_Upper, true, float(desired));
+            g_HS_RaisedSurvivorUpperBound = true;
+            g_HS_AppliedUpperBound = float(desired);
         }
+        if (g_HS_SurvivorLimit.IntValue != desired)
+            g_HS_SurvivorLimit.SetInt(desired);
     }
-    if (g_HS_SurvivorLimit != null && g_HS_SurvivorLimit.IntValue != HS_EXPANDED_SURVIVORS)
+    if (changed)
     {
-        g_HS_SurvivorLimit.SetInt(HS_EXPANDED_SURVIVORS);
+        g_HS_QueueCapacityRoster = true;
+        LogMessage("[HumanSeats] Seat plan=%d, engine survivor_limit=%d, MaxClients=%d.",
+            desired, g_HS_SurvivorLimit == null ? -1 : g_HS_SurvivorLimit.IntValue, MaxClients);
     }
-    if (justEnabled)
-    {
-        LogMessage("[HumanSeats] Capacity profile enabled: %d human survivor seats; engine survivor_limit=%d.",
-            HS_EXPANDED_SURVIVORS, g_HS_SurvivorLimit == null ? -1 : g_HS_SurvivorLimit.IntValue);
-    }
+#endif
 }
 
 void HS_RestoreSurvivorLimit()
 {
-    if (!g_HS_CapacityActive)
+#if defined TR_EMBEDDED_HUMAN_SEATS
+    g_HS_RollingPeak = 0;
+    if (!g_HS_CapacityActive) return;
+    if (g_HS_SurvivorLimit != null && g_HS_SurvivorLimit.IntValue == g_HS_AppliedLimit
+        && g_HS_PreviousSurvivorLimit < g_HS_AppliedLimit && HS_TeamSize() > g_HS_PreviousSurvivorLimit)
     {
+        // Keep both the saved value and the raised upper bound. The reconcile
+        // timer retries this path even if the seats switch was turned off.
+        if (!g_HS_RestoreDeferred)
+            LogMessage("[HumanSeats] Waiting for the team to fit before restoring survivor_limit to %d.", g_HS_PreviousSurvivorLimit);
+        g_HS_RestoreDeferred = true;
         return;
     }
+    g_HS_RestoreDeferred = false;
     g_HS_CapacityActive = false;
-    if (g_HS_SurvivorLimit == null)
-    {
-        return;
-    }
-    if (g_HS_RaisedSurvivorUpperBound)
-    {
-        g_HS_SurvivorLimit.SetBounds(ConVarBound_Upper, g_HS_HadSurvivorUpperBound, g_HS_PreviousSurvivorUpperBound);
-        g_HS_RaisedSurvivorUpperBound = false;
-    }
-    if (g_HS_SurvivorLimit.IntValue == HS_EXPANDED_SURVIVORS)
-    {
+    if (g_HS_SurvivorLimit == null) return;
+    // Undo only our own values. A later provider may already own the bound.
+    if (g_HS_SurvivorLimit.IntValue == g_HS_AppliedLimit)
         g_HS_SurvivorLimit.SetInt(g_HS_PreviousSurvivorLimit);
-    }
+    float bound;
+    if (g_HS_RaisedSurvivorUpperBound
+        && g_HS_SurvivorLimit.GetBounds(ConVarBound_Upper, bound)
+        && bound == g_HS_AppliedUpperBound)
+        g_HS_SurvivorLimit.SetBounds(ConVarBound_Upper, g_HS_HadSurvivorUpperBound, g_HS_PreviousSurvivorUpperBound);
+    g_HS_RaisedSurvivorUpperBound = false;
+    g_HS_AppliedLimit = 0;
+#endif
 }
 
 // ---------------------------------------------------------------- 请求队列与退服清理
@@ -1125,7 +1317,13 @@ void HS_ClearRequest(int client)
     g_HS_Requests[client] = empty;
 }
 
-void HS_QueueJoin(int client, int resumeBot, bool explicitRequest)
+int HS_Serial(int client)
+{
+    return GetFeatureStatus(FeatureType_Native, "GetClientSerial") == FeatureStatus_Available
+        ? GetClientSerial(client) : 0;
+}
+
+void HS_QueueJoin(int client, int resumeBot, bool explicitRequest, bool starter = false)
 {
     if (!HS_CanJoin(client))
     {
@@ -1138,10 +1336,23 @@ void HS_QueueJoin(int client, int resumeBot, bool explicitRequest)
         HS_OnClientActivity(client, true);
     }
     float now = GetGameTime();
-    if (g_HS_Requests[client].userid != GetClientUserId(client) || g_HS_Requests[client].requestedAt <= 0.0)
+    int serial = HS_Serial(client);
+    if (g_HS_Requests[client].userid == GetClientUserId(client)
+        && g_HS_Requests[client].serial == serial && g_HS_Requests[client].deadline > now)
     {
-        g_HS_Requests[client].requestedAt = now;
+        // Upgrade a waiting automatic request without extending its lifetime.
+        if (explicitRequest && (g_HS_ActiveRequest != g_HS_Requests[client].request || !g_HS_BotUid))
+        {
+            if (resumeBot || !starter) g_HS_Requests[client].starter = false;
+            else if (!g_HS_Requests[client].resumeBot) g_HS_Requests[client].starter = true;
+            if (resumeBot) g_HS_Requests[client].resumeBot = resumeBot;
+        }
+        return;
     }
+    g_HS_Requests[client].request = ++g_HS_NextRequest;
+    g_HS_Requests[client].serial = serial;
+    g_HS_Requests[client].starter = starter && !resumeBot;
+    g_HS_Requests[client].requestedAt = now;
     g_HS_Requests[client].userid = GetClientUserId(client);
     g_HS_Requests[client].resumeBot = resumeBot;
     g_HS_Requests[client].deadline = now + (resumeBot > 0 ? 5.0 : 20.0);
@@ -1167,11 +1378,11 @@ int HS_CountConnectedHumans(int excludeClient)
 
 void HS_RetireReplacement(int bot, int botUid, int ownerUid)
 {
-    if (botUid <= 0 || g_HS_Transitioning)
+    if (botUid <= 0 || g_HS_Transitioning || !HS_IsActive())
     {
         return;
     }
-    if (botUid == g_HS_BotUid)
+    if (botUid == g_HS_BotUid || g_HS_RetiredBotUid[bot] == botUid)
     {
         return;
     }
@@ -1185,6 +1396,9 @@ void HS_RetireReplacement(int bot, int botUid, int ownerUid)
         return;
     }
     HS_PurgeDeadUnownedBots(bot);
+    if (!HS_IsActive() || g_HS_Transitioning || !HS_IsSurvivorBot(bot)
+        || GetClientUserId(bot) != botUid || HS_OwnerUserId(bot) != owner
+        || g_HS_BotUid == botUid || g_HS_RetiredBotUid[bot] == botUid) return;
     HS_UnbindBotOwner(bot);
     g_HS_RetiredBotUid[bot] = botUid;
     LogMessage("[HumanSeats] Removing departing player's survivor bot: bot userid=%d, player userid=%d.", botUid, ownerUid);
@@ -1206,6 +1420,7 @@ void HS_OnClientPostAdminCheck(int client)
     }
     if (HS_IsHuman(client) && GetClientTeam(client) == HS_TEAM_SURVIVOR)
     {
+        g_HS_Played[client] = true;
         g_HS_EverJoined[client] = true;
         return;
     }
@@ -1217,6 +1432,8 @@ void HS_OnClientPostAdminCheck(int client)
 
 void HS_OnClientDisconnect(int client)
 {
+    g_HS_Deploy[client].request = 0;
+    g_HS_Played[client] = false;
     HS_CancelAfkCountdown(client, false);
     HS_ResetClientAfkState(client, 0.0);
     HS_ClearRequest(client);
@@ -1233,6 +1450,7 @@ void HS_OnClientDisconnect(int client)
         return;
     }
     g_HS_DepartingUid[client] = uid;
+    HS_RefreshAfkRoster(client);
     // player_bot_replace 可能早于 OnClientDisconnect 触发。
     for (int bot = 1; bot <= MaxClients; bot++)
     {
@@ -1289,7 +1507,7 @@ public Action HS_Command_JoinSeat(int client, int args)
         return Plugin_Handled;
     }
 
-    HS_QueueJoin(client, 0, true);
+    HS_QueueJoin(client, 0, true, true);
     ReplyToCommand(client, "[HumanSeats] Survivor seat requested.");
     return Plugin_Handled;
 }
@@ -1306,6 +1524,7 @@ public Action HS_Cmd_JoinTeam(int client, const char[] command, int argc)
 
     if (StrEqual(arg, "1") || StrEqual(arg, "spectator", false) || StrEqual(arg, "spec", false))
     {
+        g_HS_Deploy[client].request = 0;
         g_HS_VoluntarySpec[client] = true;
         HS_ClearRequest(client);
         HS_CancelAfkCountdown(client, false);
@@ -1314,6 +1533,7 @@ public Action HS_Cmd_JoinTeam(int client, const char[] command, int argc)
     if ((StrEqual(arg, "2") || StrEqual(arg, "survivor", false) || StrEqual(arg, "survivors", false))
         && HS_CanJoin(client))
     {
+        g_HS_Deploy[client].request = 0;
         HS_OnClientActivity(client, true);
         int uid = GetClientUserId(client);
         int ownedAlive = HS_FindOwnedBot(uid, true);
@@ -1341,6 +1561,7 @@ public Action HS_Cmd_Spectate(int client, const char[] command, int argc)
 {
     if (HS_IsActive() && HS_IsHuman(client))
     {
+        g_HS_Deploy[client].request = 0;
         g_HS_VoluntarySpec[client] = true;
         HS_ClearRequest(client);
         HS_CancelAfkCountdown(client, false);
@@ -1350,10 +1571,6 @@ public Action HS_Cmd_Spectate(int client, const char[] command, int argc)
 
 public void HS_Event_PlayerTeam(Event event, const char[] name, bool dontBroadcast)
 {
-    if (!HS_IsActive())
-    {
-        return;
-    }
     int client = GetClientOfUserId(event.GetInt("userid"));
     if (!HS_IsHuman(client))
     {
@@ -1361,7 +1578,15 @@ public void HS_Event_PlayerTeam(Event event, const char[] name, bool dontBroadca
     }
     int newTeam = event.GetInt("team");
     int oldTeam = event.GetInt("oldteam");
+    if (newTeam == HS_TEAM_SURVIVOR) g_HS_Played[client] = true;
+    else if (oldTeam == HS_TEAM_SURVIVOR || newTeam > HS_TEAM_SURVIVOR)
+    {
+        g_HS_Deploy[client].request = 0;
+        HS_ClearRequest(client);
+    }
+    if (!HS_IsActive()) return;
     bool disconnect = event.GetBool("disconnect");
+    HS_RefreshAfkRoster(disconnect || newTeam != HS_TEAM_SURVIVOR ? client : 0);
     if (disconnect)
     {
         return;
@@ -1418,6 +1643,8 @@ public void HS_Event_PlayerBotReplace(Event event, const char[] name, bool dontB
     // 玩家主动进入游戏“闲置（Idle）”状态：保留该替身 Bot 直到其归来或挂机倒计时结束并安全解绑，绝不强拉回来。
     if (HS_IsHuman(human))
     {
+        g_HS_Deploy[human].request = 0;
+        HS_RefreshAfkRoster(human);
         g_HS_VoluntarySpec[human] = true;
         HS_ClearRequest(human);
         g_HS_AfkLastActive[human] = GetGameTime();
@@ -1430,8 +1657,20 @@ public void HS_Event_BotPlayerReplace(Event event, const char[] name, bool dontB
     int botUid = event.GetInt("bot");
     int playerUid = event.GetInt("player");
     int human = GetClientOfUserId(playerUid);
+    int bot = GetClientOfUserId(botUid);
+    if (bot > 0 && g_HS_ReplacementBotUid[bot] == botUid)
+        g_HS_ReplacementBotUid[bot] = g_HS_ReplacementOwnerUid[bot] = 0;
     if (HS_IsHuman(human))
     {
+        g_HS_Played[human] = true;
+        if (g_HS_Deploy[human].request)
+        {
+            if (g_HS_Deploy[human].botUid == botUid && g_HS_Deploy[human].userid == playerUid
+                && (!bot || HS_Serial(bot) == g_HS_Deploy[human].botSerial))
+                g_HS_Deploy[human].replaced = true;
+            else g_HS_Deploy[human].request = 0;
+        }
+        g_HS_AfkEvictingUid[human] = g_HS_AfkEvictedBotUid[human] = 0;
         g_HS_EverJoined[human] = true;
         g_HS_VoluntarySpec[human] = false;
         HS_OnClientActivity(human, true);
@@ -1445,9 +1684,10 @@ public void HS_Event_BotPlayerReplace(Event event, const char[] name, bool dontB
 // ---------------------------------------------------------------- 席位上限与选择
 bool HS_RequestIsCurrent(int client)
 {
-    return HS_CanJoin(client)
+    return HS_IsActive() && !g_HS_Transitioning && HS_CanJoin(client)
         && !g_HS_VoluntarySpec[client]
         && g_HS_Requests[client].userid == GetClientUserId(client)
+        && g_HS_Requests[client].serial == HS_Serial(client)
         && g_HS_Requests[client].deadline > GetGameTime()
         && g_HS_RetryCooldown[client] <= GetGameTime();
 }
@@ -1457,7 +1697,15 @@ int HS_GetSeatLimit()
     int maximum = 4;
     if (g_HS_CapacityActive)
     {
-        maximum = HS_EXPANDED_SURVIVORS;
+        maximum = g_HS_AppliedLimit;
+#if defined TR_EMBEDDED_HUMAN_SEATS
+        // A smaller plan closes admission immediately while current owners
+        // keep their places. The engine limit follows as those owners leave.
+        int planned = g_HS_RestoreDeferred ? g_HS_PreviousSurvivorLimit : HS_PlannedSeats();
+        if (planned > 0 && maximum > planned) maximum = planned;
+#endif
+        if (g_HS_SurvivorLimit != null && g_HS_SurvivorLimit.IntValue < maximum)
+            maximum = g_HS_SurvivorLimit.IntValue;
     }
     else if (g_HS_SurvivorLimit != null && g_HS_SurvivorLimit.IntValue > 0)
     {
@@ -1502,6 +1750,7 @@ bool HS_HasCapacity(int forHumanUid)
 
 void HS_StopOperation()
 {
+    g_HS_ActiveRequest = 0;
     g_HS_HumanUid = 0;
     g_HS_BotUid = 0;
     g_HS_CreationRequested = false;
@@ -1605,9 +1854,22 @@ void HS_FinishJoin(int human, bool success)
 {
     if (HS_IsHuman(human) && GetClientUserId(human) == g_HS_HumanUid)
     {
-        HS_ClearRequest(human);
+        if (g_HS_Deploy[human].request == g_HS_ActiveRequest)
+        {
+            if (!success || GetGameTime() >= g_HS_OperationDeadline
+                || (g_HS_VerifyAt > 0.0 && GetGameTime() >= g_HS_VerifyAt))
+                g_HS_Deploy[human].request = 0;
+            else
+            {
+                g_HS_Deploy[human].finished = true;
+                for (int slot = 0; slot < 2; slot++)
+                    g_HS_Deploy[human].initialSlot[slot] = HS_SlotRef(human, slot);
+            }
+        }
+        if (g_HS_Requests[human].request == g_HS_ActiveRequest) HS_ClearRequest(human);
         if (success)
         {
+            g_HS_Played[human] = true;
             g_HS_EverJoined[human] = true;
             g_HS_VoluntarySpec[human] = false;
             HS_OnClientActivity(human, false);
@@ -1663,7 +1925,7 @@ int HS_SelectNextRequester()
 
 void HS_ReconcileJoin()
 {
-    if (g_HS_Transitioning)
+    if (!HS_IsActive() || g_HS_Transitioning)
     {
         HS_StopOperation();
         return;
@@ -1676,7 +1938,10 @@ void HS_ReconcileJoin()
             return;
         }
         g_HS_HumanUid = g_HS_Requests[nextClient].userid;
+        g_HS_ActiveRequest = g_HS_Requests[nextClient].request;
         g_HS_OperationDeadline = GetGameTime() + 2.5;
+        if (g_HS_OperationDeadline > g_HS_Requests[nextClient].deadline)
+            g_HS_OperationDeadline = g_HS_Requests[nextClient].deadline;
     }
 
     int human = GetClientOfUserId(g_HS_HumanUid);
@@ -1690,7 +1955,8 @@ void HS_ReconcileJoin()
         HS_FinishJoin(human, true);
         return;
     }
-    if (!HS_RequestIsCurrent(human) || GetGameTime() >= g_HS_OperationDeadline)
+    if (g_HS_Requests[human].request != g_HS_ActiveRequest
+        || !HS_RequestIsCurrent(human) || GetGameTime() >= g_HS_OperationDeadline)
     {
         HS_FinishJoin(human, false);
         return;
@@ -1721,12 +1987,16 @@ void HS_ReconcileJoin()
         HS_RequestBot();
         bot = HS_FindSeat(human);
     }
-    if (bot == 0 || !HS_RequestIsCurrent(human) || !HS_BotCanBeAssigned(bot, g_HS_HumanUid))
+    if (bot == 0 || !HS_RequestIsCurrent(human) || !HS_BotCanBeAssigned(bot, g_HS_HumanUid)
+        || !HS_HasCapacity(g_HS_HumanUid) || g_HS_Requests[human].request != g_HS_ActiveRequest)
     {
         return;
     }
 
     g_HS_BotUid = GetClientUserId(bot);
+    bool starter = g_HS_Requests[human].starter && !g_HS_Played[human]
+        && !g_HS_Requests[human].resumeBot && !HS_OwnerUserId(bot)
+        && !HS_FindOwnedBot(g_HS_HumanUid, false);
     if (GetClientTeam(human) != HS_TEAM_UNASSIGNED)
     {
         ChangeClientTeam(human, HS_TEAM_UNASSIGNED);
@@ -1741,12 +2011,33 @@ void HS_ReconcileJoin()
     #endif
     if (HS_OwnerUserId(bot) != g_HS_HumanUid)
     {
-        L4D_SetHumanSpec(bot, human);
+        if (!L4D_SetHumanSpec(bot, human)) starter = false;
     }
+    else starter = false;
     if (HS_RequestIsCurrent(human) && GetClientOfUserId(g_HS_BotUid) == bot
         && HS_IsSurvivorBot(bot) && HS_OwnerUserId(bot) == g_HS_HumanUid)
     {
-        L4D_TakeOverBot(human);
+        int request = g_HS_ActiveRequest;
+        if (starter && g_HS_Requests[human].starter && request == g_HS_Requests[human].request && HS_Serial(human)
+            && !g_HS_Played[human] && GetGameTime() < g_HS_OperationDeadline)
+        {
+            HS_Deployment pending;
+            pending.request = request;
+            pending.userid = g_HS_HumanUid;
+            pending.serial = HS_Serial(human);
+            pending.botUid = g_HS_BotUid;
+            pending.botSerial = HS_Serial(bot);
+            pending.round = g_HS_Round;
+            pending.life = g_HS_Life[human];
+            pending.deadline = g_HS_OperationDeadline;
+            g_HS_Deploy[human] = pending;
+        }
+        bool accepted = L4D_TakeOverBot(human);
+        if (g_HS_Deploy[human].request == request)
+        {
+            if (accepted) g_HS_Deploy[human].accepted = true;
+            else g_HS_Deploy[human].request = 0;
+        }
     }
     #if defined TR_EMBEDDED_HUMAN_SEATS
     TR_DeathsDoor_OnHumanTakeOver(human, bot);
@@ -1761,9 +2052,428 @@ void HS_ReconcileJoin()
     }
 }
 
+// ---------------------------------------------------------------- Explicit first admission
+bool HS_FreeToMove(int client)
+{
+    static const char pins[][] = {"m_tongueOwner", "m_pounceAttacker", "m_jockeyAttacker",
+        "m_pummelAttacker", "m_carryAttacker"};
+    for (int i = 0; i < sizeof(pins); i++)
+        if (HasEntProp(client, Prop_Send, pins[i]) && GetEntPropEnt(client, Prop_Send, pins[i]) > 0)
+            return false;
+    return true;
+}
+
+bool HS_CurrentLife(int client, int request)
+{
+    return request && g_HS_Deploy[client].request == request && HS_IsActive() && !g_HS_Transitioning
+        && g_HS_Deploy[client].round == g_HS_Round && g_HS_Deploy[client].life == g_HS_Life[client]
+        && HS_IsHuman(client) && HS_Serial(client) == g_HS_Deploy[client].serial
+        && GetClientUserId(client) == g_HS_Deploy[client].userid && !g_HS_VoluntarySpec[client]
+        && GetClientTeam(client) == HS_TEAM_SURVIVOR && IsPlayerAlive(client);
+}
+
+bool HS_ReadyToDeploy(int client, int request)
+{
+    return HS_CurrentLife(client, request) && GetGameTime() < g_HS_Deploy[client].deadline
+        && HS_Standing(client) && !HS_IsClientExemptFromAfk(client)
+        && GetEntityMoveType(client) == MOVETYPE_WALK && HS_FreeToMove(client);
+}
+
+int HS_ItemOwner(int item)
+{
+    return GetEntPropEnt(item, Prop_Send, "m_hOwnerEntity");
+}
+
+void HS_DiscardLoose(int ref)
+{
+    int item = EntRefToEntIndex(ref);
+    if (item > MaxClients && HS_ItemOwner(item) == -1) RemoveEntity(item);
+}
+
+bool HS_MatchesItem(int item, const char[] weapon, const char[] script)
+{
+    char actual[64];
+    if (!GetEntityClassname(item, actual, sizeof(actual)) || !StrEqual(actual, weapon)) return false;
+    if (!script[0]) return HasEntProp(item, Prop_Send, "m_iClip1")
+        && GetEntProp(item, Prop_Send, "m_iClip1") > 0;
+    if (!HasEntProp(item, Prop_Data, "m_strMapSetScriptName")) return false;
+    GetEntPropString(item, Prop_Data, "m_strMapSetScriptName", actual, sizeof(actual));
+    return StrEqual(script, actual);
+}
+
+// Prepare out of inventory. No give command, dropped copy or cheat flag change.
+int HS_PrepareItem(const char[] weapon, const char[] script)
+{
+    int item = CreateEntityByName(weapon);
+    if (item <= MaxClients) return INVALID_ENT_REFERENCE;
+    int ref = EntIndexToEntRef(item);
+    if (script[0] && !DispatchKeyValue(item, "melee_script_name", script))
+    {
+        HS_DiscardLoose(ref);
+        return INVALID_ENT_REFERENCE;
+    }
+    if (DispatchSpawn(item) && EntRefToEntIndex(ref) == item && HS_ItemOwner(item) == -1)
+    {
+        if (HS_MatchesItem(item, weapon, script)) return ref;
+        LogMessage("[HumanSeats] Spawned item failed class, clip or script check (%s %s).", weapon, script);
+    }
+    HS_DiscardLoose(ref);
+    return INVALID_ENT_REFERENCE;
+}
+
+bool HS_Equipped(int client, int slot, int ref)
+{
+    int item = EntRefToEntIndex(ref);
+    return item > MaxClients && GetPlayerWeaponSlot(client, slot) == item && HS_ItemOwner(item) == client;
+}
+
+int HS_SlotRef(int client, int slot)
+{
+    int item = GetPlayerWeaponSlot(client, slot);
+    return item > MaxClients ? EntIndexToEntRef(item) : INVALID_ENT_REFERENCE;
+}
+
+void HS_EquipPrepared(int client, int request, int slot, int ref, const char[] weapon, const char[] script)
+{
+    int item = EntRefToEntIndex(ref);
+    if (!HS_ReadyToDeploy(client, request) || item <= MaxClients || HS_ItemOwner(item) != -1)
+    {
+        HS_DiscardLoose(ref);
+        return;
+    }
+
+    if (HS_SlotRef(client, slot) != g_HS_Deploy[client].initialSlot[slot])
+    {
+        HS_DiscardLoose(ref);
+        LogMessage("[HumanSeats] Slot %d changed after takeover, left intact.", slot);
+        return;
+    }
+    int old = GetPlayerWeaponSlot(client, slot);
+    int backup = INVALID_ENT_REFERENCE;
+    if (old != -1)
+    {
+        if (old <= MaxClients || HS_ItemOwner(old) != client)
+        {
+            HS_DiscardLoose(ref);
+            LogMessage("[HumanSeats] Slot %d ownership uncertain, skipped.", slot);
+            return;
+        }
+        backup = EntIndexToEntRef(old);
+        if (!RemovePlayerItem(client, old))
+        {
+            HS_DiscardLoose(ref);
+            LogMessage("[HumanSeats] Slot %d detach refused.", slot);
+            return;
+        }
+    }
+
+    if (HS_ReadyToDeploy(client, request) && GetPlayerWeaponSlot(client, slot) == -1
+        && EntRefToEntIndex(ref) == item && HS_ItemOwner(item) == -1)
+        EquipPlayerWeapon(client, item);
+
+    if (HS_CurrentLife(client, request) && HS_Equipped(client, slot, ref)
+        && HS_MatchesItem(item, weapon, script))
+    {
+        if (backup != INVALID_ENT_REFERENCE && EntRefToEntIndex(backup) == old
+            && (HS_ItemOwner(old) == -1 || HS_ItemOwner(old) == client))
+            RemoveEntity(old);
+        return;
+    }
+
+    if (HS_CurrentLife(client, request) && HS_Equipped(client, slot, ref))
+        RemovePlayerItem(client, item);
+    HS_DiscardLoose(ref);
+    if (backup != INVALID_ENT_REFERENCE && HS_CurrentLife(client, request)
+        && GetPlayerWeaponSlot(client, slot) == -1 && EntRefToEntIndex(backup) == old
+        && (HS_ItemOwner(old) == -1 || HS_ItemOwner(old) == client))
+        EquipPlayerWeapon(client, old);
+    if (backup != INVALID_ENT_REFERENCE && HS_CurrentLife(client, request) && HS_Equipped(client, slot, backup))
+        LogMessage("[HumanSeats] Slot %d equip failed, original restored.", slot);
+    else LogMessage("[HumanSeats] Slot %d equip failed, no verified rollback.", slot);
+}
+
+void HS_EquipPrimary(int client, int request)
+{
+    static const char guns[][] = {"weapon_smg", "weapon_smg_silenced", "weapon_smg_mp5",
+        "weapon_pumpshotgun", "weapon_shotgun_chrome"};
+    static const char models[][] = {
+        "models/w_models/weapons/w_smg_uzi.mdl", "models/w_models/weapons/w_smg_a.mdl",
+        "models/w_models/weapons/w_smg_mp5.mdl", "models/w_models/weapons/w_shotgun.mdl",
+        "models/w_models/weapons/w_pumpshotgun_a.mdl"};
+    int pool[sizeof(guns)], count;
+    for (int i = 0; i < sizeof(guns); i++)
+        if (IsModelPrecached(models[i]) && L4D2_IsValidWeapon(guns[i])) pool[count++] = i;
+    if (!count)
+    {
+        LogMessage("[HumanSeats] No precached primary with a valid weapon definition, slot unchanged.");
+        return;
+    }
+    // A random permutation gives equal first-success probability among spawnable entries.
+    while (count > 0 && HS_ReadyToDeploy(client, request))
+    {
+        int pick = GetRandomInt(0, count - 1);
+        int index = pool[pick];
+        pool[pick] = pool[--count];
+        int ref = HS_PrepareItem(guns[index], "");
+        if (ref == INVALID_ENT_REFERENCE) continue;
+        HS_EquipPrepared(client, request, 0, ref, guns[index], "");
+        return;
+    }
+    LogMessage("[HumanSeats] No primary prepared, slot unchanged.");
+}
+
+void HS_EquipMelee(int client, int request)
+{
+    int table = FindStringTable("MeleeWeapons");
+    int count = table == INVALID_STRING_TABLE ? 0 : GetStringTableNumStrings(table);
+    int pool[64], used;
+    char script[64];
+    for (int i = 0; i < count && count <= sizeof(pool); i++)
+    {
+        int length = ReadStringTable(table, i, script, sizeof(script));
+        if (length <= 0 || length >= sizeof(script) - 1) continue;
+        bool valid = true;
+        for (int j = 0; j < length; j++)
+            if (!IsCharAlpha(script[j]) && !IsCharNumeric(script[j]) && script[j] != '_') valid = false;
+        if (!valid || FindStringIndex(table, script) != i || L4D2_GetMeleeWeaponIndex(script) < 0) continue;
+        pool[used++] = i;
+    }
+    if (!used)
+    {
+        LogMessage("[HumanSeats] No valid loaded melee script (table %d, count %d), secondary unchanged.", table, count);
+        return;
+    }
+    while (used && HS_ReadyToDeploy(client, request))
+    {
+        int pick = GetRandomInt(0, used - 1);
+        ReadStringTable(table, pool[pick], script, sizeof(script));
+        pool[pick] = pool[--used];
+        int ref = HS_PrepareItem("weapon_melee", script);
+        if (ref == INVALID_ENT_REFERENCE) continue;
+        HS_EquipPrepared(client, request, 1, ref, "weapon_melee", script);
+        return;
+    }
+    LogMessage("[HumanSeats] No verified melee prepared (table count %d), secondary unchanged.", count);
+}
+
+// ---------------------------------------------------------------- Survivor placement only
+bool HS_CanAnchor(int client, int other)
+{
+    if (other == client || (!HS_IsHuman(other) && !HS_IsSurvivorBot(other))
+        || GetClientTeam(other) != HS_TEAM_SURVIVOR || !HS_Standing(other)
+        || GetEntityMoveType(other) != MOVETYPE_WALK || !(GetEntityFlags(other) & FL_ONGROUND)
+        || !HS_FreeToMove(other)) return false;
+    int uid = GetClientUserId(other);
+    if (!IsFakeClient(other)) return g_HS_DepartingUid[other] != uid && !g_HS_AfkEvictingUid[other];
+    int owner = HS_OwnerUserId(other);
+    if (uid == g_HS_Deploy[client].botUid || uid == g_HS_BotUid || g_HS_RetiredBotUid[other] == uid
+        || HS_IsBotPendingAfkEviction(uid) || owner < 0 || owner == g_HS_Deploy[client].userid
+        || L4D_IsInFirstCheckpoint(other)) return false;
+    float pos[3];
+    GetClientAbsOrigin(other, pos);
+    Address area = view_as<Address>(L4D_GetNearestNavArea(pos, 32.0, false, true, true, 2));
+    return area != Address_Null && !(L4D_GetNavArea_SpawnAttributes(area) & NAV_SPAWN_PLAYER_START);
+}
+
+// One survivor needs no flow. With several, only compare valid route distances.
+// Equal flow keeps the lower client index. A failed anchor is excluded on retry.
+int HS_LastSurvivor(int client, const bool skipped[MAXPLAYERS + 1])
+{
+    int count, first, best;
+    float minimum;
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        if (skipped[i] || !HS_CanAnchor(client, i)) continue;
+        if (++count == 1)
+        {
+            first = i;
+            continue;
+        }
+        if (count == 2)
+        {
+            minimum = L4D2Direct_GetFlowDistance(first);
+            if (minimum > 0.0 && minimum < 10000000.0) best = first;
+        }
+        float flow = L4D2Direct_GetFlowDistance(i);
+        if (flow > 0.0 && flow < 10000000.0 && (!best || flow < minimum))
+        {
+            best = i;
+            minimum = flow;
+        }
+    }
+    return count == 1 ? first : best;
+}
+
+public bool HS_TraceLanding(int entity, int mask, any ignore)
+{
+    return !ignore || (entity != (ignore & 255) && entity != (ignore >> 8));
+}
+
+bool g_HS_Unsafe;
+public bool HS_CheckHazard(int entity, any wide)
+{
+    if (entity <= MaxClients || !IsValidEntity(entity)) return true;
+    char name[64];
+    GetEntityClassname(entity, name, sizeof(name));
+    if (StrEqual(name, "inferno") || StrEqual(name, "insect_swarm") || StrEqual(name, "entityflame")
+        || StrEqual(name, "env_fire") || (!wide && (StrContains(name, "door") != -1
+        || StrEqual(name, "trigger_hurt") || StrEqual(name, "trigger_teleport")
+        || StrEqual(name, "trigger_push") || StrEqual(name, "trigger_changelevel")
+        || StrEqual(name, "func_movelinear") || StrEqual(name, "func_rotating"))))
+    {
+        g_HS_Unsafe = true;
+        return false;
+    }
+    return true;
+}
+
+bool HS_ClearSite(float pos[3])
+{
+    if (TR_GetPointContents(pos) & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_SOLID | CONTENTS_PLAYERCLIP))
+        return false;
+    Address area = view_as<Address>(L4D_GetNearestNavArea(pos, 24.0, false, true, true, 2));
+    if (area == Address_Null || L4D_NavArea_IsBlocked(area, 2, false)
+        || FloatAbs(L4D_NavArea_GetZ(area, pos) - pos[2]) > 12.0
+        || (L4D_GetNavArea_AttributeFlags(area) & (NAV_BASE_CLIFF | NAV_BASE_AVOID | NAV_BASE_CROUCH
+            | NAV_BASE_JUMP | NAV_BASE_PLAYERCLIP | NAV_BASE_OUTSIDE_WORLD | NAV_BASE_HAS_ELEVATOR)))
+        return false;
+    float lo[3], hi[3];
+    AddVectors(pos, {-28.0, -28.0, -8.0}, lo);
+    AddVectors(pos, {28.0, 28.0, 84.0}, hi);
+    g_HS_Unsafe = false;
+    TR_EnumerateEntitiesBox(lo, hi, PARTITION_TRIGGER_EDICTS | PARTITION_NON_STATIC_EDICTS, HS_CheckHazard, 0);
+    if (!g_HS_Unsafe) TR_EnumerateEntitiesSphere(pos, 320.0, PARTITION_NON_STATIC_EDICTS, HS_CheckHazard, 1);
+    return !g_HS_Unsafe;
+}
+
+bool HS_Floor(float pos[3], float dx, float dy, float &height)
+{
+    float from[3], to[3], normal[3];
+    from = pos;
+    from[0] += dx;
+    from[1] += dy;
+    from[2] += 9.0;
+    to = from;
+    to[2] -= 18.0;
+    Handle ray = TR_TraceRayFilterEx(from, to, MASK_PLAYERSOLID_BRUSHONLY, RayType_EndPoint,
+        HS_TraceLanding, 0);
+    bool safe = TR_DidHit(ray) && !TR_StartSolid(ray) && !TR_AllSolid(ray) && TR_GetEntityIndex(ray) == 0;
+    if (safe)
+    {
+        TR_GetPlaneNormal(ray, normal);
+        TR_GetEndPosition(to, ray);
+        height = to[2];
+        safe = normal[2] >= 0.85;
+    }
+    delete ray;
+    return safe;
+}
+
+bool HS_ClearHull(float from[3], float to[3], int client, int anchor)
+{
+    float mins[3] = {-16.0, -16.0, 0.0}, maxs[3] = {16.0, 16.0, 72.0};
+    Handle trace = TR_TraceHullFilterEx(from, to, mins, maxs, MASK_PLAYERSOLID,
+        HS_TraceLanding, client | ((anchor ? anchor : client) << 8));
+    bool clear = !TR_DidHit(trace) && !TR_StartSolid(trace) && !TR_AllSolid(trace);
+    delete trace;
+    return clear;
+}
+
+bool HS_LandingPoint(int client, int anchor, float feet[3], float pos[3])
+{
+    float floor;
+    if (!HS_Floor(pos, 0.0, 0.0, floor) || FloatAbs(floor - feet[2]) > 6.0) return false;
+    pos[2] = floor + 1.0;
+    // The destination trace includes the anchor. Only the sweep from their feet ignores them.
+    if (!HS_ClearHull(pos, pos, client, 0) || !HS_ClearSite(pos)) return false;
+    // Some servers omit players from movement traces but still apply push-away.
+    for (int i = 1; i <= MaxClients; i++)
+    {
+        if (i == client || !IsClientInGame(i) || !IsPlayerAlive(i)
+            || (GetEntProp(i, Prop_Send, "m_usSolidFlags") & 4)) continue;
+        float other[3];
+        GetClientAbsOrigin(i, other);
+        if (FloatAbs(pos[0] - other[0]) < 33.0 && FloatAbs(pos[1] - other[1]) < 33.0
+            && FloatAbs(pos[2] - other[2]) < 72.0) return false;
+    }
+    float start[3], middle[3];
+    start = feet;
+    start[2] += 1.0;
+    if (!HS_ClearHull(start, pos, client, anchor)) return false;
+    AddVectors(start, pos, middle);
+    ScaleVector(middle, 0.5);
+    float height;
+    if (!HS_Floor(middle, 0.0, 0.0, height) || FloatAbs(height - floor) > 6.0) return false;
+    for (int x = -1; x <= 1; x++)
+        for (int y = -1; y <= 1; y++)
+            if ((x || y) && (!HS_Floor(pos, x * 15.0, y * 15.0, height)
+                || FloatAbs(height - floor) > 5.0)) return false;
+    return true;
+}
+
+void HS_PlaceSurvivor(int client, int request)
+{
+    static const float offsets[][2] = {
+        {0.0, 0.0}, {40.0, 0.0}, {-40.0, 0.0}, {0.0, 40.0}, {0.0, -40.0},
+        {36.0, 36.0}, {-36.0, 36.0}, {36.0, -36.0}, {-36.0, -36.0}};
+    bool skipped[MAXPLAYERS + 1];
+    int tried;
+    for (int attempt = 0; attempt < MaxClients; attempt++)
+    {
+        int anchor = HS_LastSurvivor(client, skipped);
+        if (!anchor) break;
+        tried++;
+        int serial = HS_Serial(anchor);
+        float feet[3], pos[3];
+        GetClientAbsOrigin(anchor, feet);
+        for (int i = 0; i < sizeof(offsets); i++)
+        {
+            pos = feet;
+            pos[0] += offsets[i][0];
+            pos[1] += offsets[i][1];
+            if (!HS_LandingPoint(client, anchor, feet, pos)) continue;
+            if (!HS_ReadyToDeploy(client, request)) return;
+            if (HS_LastSurvivor(client, skipped) != anchor || HS_Serial(anchor) != serial) break;
+            float current[3];
+            GetClientAbsOrigin(anchor, current);
+            if (GetVectorDistance(current, feet) > 1.0) break;
+            float stop[3];
+            TeleportEntity(client, pos, NULL_VECTOR, stop);
+            return;
+        }
+        skipped[anchor] = true;
+    }
+    if (!HS_CurrentLife(client, request)) return;
+    if (tried) PrintToChat(client, "[HumanSeats] 队友位置已变动或附近无法安全站立，保留原位。");
+    else PrintToChat(client, "[HumanSeats] 没有合格队友或无法比较路线进度，保留原位。");
+}
+
+void HS_ProcessDeployments()
+{
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        int request = g_HS_Deploy[client].request;
+        if (!request || !g_HS_Deploy[client].finished) continue;
+        if (!HS_CurrentLife(client, request) || GetGameTime() >= g_HS_Deploy[client].deadline)
+        {
+            g_HS_Deploy[client].request = 0;
+            LogMessage("[HumanSeats] Admission expired or life changed before deployment.");
+            continue;
+        }
+        if (!g_HS_Deploy[client].accepted || !g_HS_Deploy[client].replaced
+            || !HS_ReadyToDeploy(client, request)) continue;
+        // Consume before calling any native which can cause a nested event.
+        g_HS_Deploy[client].finished = false;
+        HS_EquipPrimary(client, request);
+        if (HS_ReadyToDeploy(client, request)) HS_EquipMelee(client, request);
+        if (HS_ReadyToDeploy(client, request)) HS_PlaceSurvivor(client, request);
+        if (g_HS_Deploy[client].request == request) g_HS_Deploy[client].request = 0;
+    }
+}
+
 void HS_RemoveUnusedBots()
 {
-    if (g_HS_Transitioning)
+    if (!HS_IsActive() || g_HS_Transitioning)
     {
         return;
     }
@@ -1804,7 +2514,7 @@ void HS_RemoveUnusedBots()
                 continue;
             }
             int botUid = GetClientUserId(bot);
-            if (botUid == g_HS_BotUid)
+            if (botUid == g_HS_BotUid || g_HS_RetiredBotUid[bot] == botUid)
             {
                 continue;
             }
@@ -1834,13 +2544,11 @@ void HS_RemoveUnusedBots()
 
 public Action HS_Timer_Reconcile(Handle timer)
 {
+    if (timer != g_HS_Timer) return Plugin_Stop;
     HS_CheckPluginConflict();
     if (!HS_IsActive())
     {
-        HS_CancelAllAfkCountdowns();
-        HS_RestoreNativeAfkGuard();
-        HS_RestoreSurvivorLimit();
-        HS_StopOperation();
+        HS_Suspend();
         return Plugin_Continue;
     }
     if (!IsServerProcessing() || !LibraryExists("left4dhooks") || g_HS_Transitioning)
@@ -1863,6 +2571,7 @@ public Action HS_Timer_Reconcile(Handle timer)
             }
         }
         HS_ReconcileJoin();
+        HS_ProcessDeployments();
     }
     HS_RemoveUnusedBots();
 

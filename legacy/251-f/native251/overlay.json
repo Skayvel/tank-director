@@ -1,0 +1,184 @@
+{
+  "core/PlayerManager.cpp": [
+    "f05ae0eb3660d175328ee68027fc177508c0e79c8283314ce31803ed83759283",
+    "68be572e340fd3d56c6f47062663e5d8b8ee8bfa9f15d23f99b8b193d2085ac0",
+    [
+      [
+        0,
+        0,
+        "#include \"provider251.h\"\n// Modified by Tank Run contributors 2026-12-24 for TR251 only. See SOURCES.zh-CN.md.\n"
+      ],
+      [
+        32,
+        32,
+        "#include \"serial251.h\"\n#if defined(_WIN32)\n#include <windows.h>\n#endif\n#include <cstdlib>\n#include <cstdio>\nstatic_assert(SM_MAXPLAYERS == 255 && sizeof(serial_t) == 4, \"TR251 requires 8+24 bit player serials\");\n"
+      ],
+      [
+        312,
+        312,
+        "#if defined(_WIN32) && defined(_M_IX86)\n    // This dedicated runtime must not activate an unexpanded or mismatched map.\n    using Query = int (__cdecl *)();\n    HMODULE provider = TR251_Provider();\n    Query query = provider ? reinterpret_cast<Query>(GetProcAddress(provider, \"TR251_Query\")) : nullptr;\n    const int observed = query ? query() : 0;\n    if (!query || !gpGlobals || !pEdictList || edictCount<=clientMax || m_maxClients < 33 || m_maxClients > SM_MAXPLAYERS ||\n        observed != m_maxClients || gpGlobals->maxClients != m_maxClients || clientMax != m_maxClients) {\n        fprintf(stderr, \"[TR251d] stage=activate contract=%d manager=%d globals=%d argument=%d discard=127\\n\", observed,m_maxClients,gpGlobals ? gpGlobals->maxClients : -1,clientMax);\n        fflush(stderr);\n        std::_Exit(127);\n    }\n    Msg(\"[TR251d] stage=activate contract=%d manager=%d globals=%d argument=%d edicts=%d\\n\",\n        observed,m_maxClients,gpGlobals->maxClients,clientMax,edictCount);\n#endif\n"
+      ],
+      [
+        1929,
+        1930,
+        "\t// This engine build must never index beyond the physical player arrays.\n    if (newvalue < 0 || newvalue > SM_MAXPLAYERS)\n    {\n        fprintf(stderr, \"TR251: invalid MaxClients %d, cannot continue\\n\", newvalue);\n        std::abort();\n    }\n    if (newvalue == MaxClients())\n"
+      ],
+      [
+        1961,
+        1961,
+        "\tif (serial == ~0u || !client || client > m_maxClients) return 0;\n"
+      ],
+      [
+        2030,
+        2031,
+        "\tm_Serial.bits.serial = TR251_NextSerial(m_iIndex, g_PlayerSerialCount);\n"
+      ]
+    ]
+  ],
+  "core/logic/GameConfigs.cpp": [
+    "9525c56996b01a377b539de96a5d5d519b4cbb64a1c37b95803df92fd9b7d016",
+    "e85acf367f5072d340214c7219d7a19b3f5087346a3db728d6f58ef973860cfa",
+    [
+      [
+        36,
+        36,
+        "#include \"../provider251.h\"\n"
+      ],
+      [
+        1264,
+        1264,
+        "#if defined PLATFORM_WINDOWS\n    // TR251-c. The early provider finished before SM in metaplugins.ini.\n    // Never fall back to GAMEBIN order for these two identities.\n    if (!_stricmp(name, \"server.dll\") || !_stricmp(name, \"engine.dll\"))\n    {\n        HMODULE image = TR251_GameBinary(TR251_Provider(), name);\n        DWORD count = image ? GetModuleFileNameA(image, binary_path, sizeof(binary_path)) : 0;\n        if (!count || count >= sizeof(binary_path))\n        {\n            fprintf(stderr, \"[TR251c] stage=gamedata rejected=%s.owner-or-path\\n\",\n                    !_stricmp(name,\"engine.dll\") ? \"engine\" : \"game\");\n            fflush(stderr);\n            return;\n        }\n        info.m_pAddr = GetProcAddress(image,\"CreateInterface\");\n    }\n    else\n#endif\n"
+      ],
+      [
+        1268,
+        1269,
+        "\t\tHMODULE hModule = GetModuleHandleA(binary_path);\n"
+      ],
+      [
+        1272,
+        1273,
+        ""
+      ]
+    ]
+  ],
+  "core/logic/smn_players.cpp": [
+    "9c9042f2ecb9b272cbf78ca75bf4b900f2b8ae3af868468fe909e77880d3a547",
+    "96b0215b9645fce4821ee2b6569e7f43e6d1b70b3f5c5069151e9f5b7c9e2ad3",
+    [
+      [
+        0,
+        0,
+        "#include \"../provider251.h\"\n// Modified by Tank Run contributors 2026-12-24 for TR251 only. See SOURCES.zh-CN.md.\n"
+      ],
+      [
+        32,
+        32,
+        "#if defined(_WIN32)\n# ifndef NOMINMAX\n#  define NOMINMAX\n# endif\n# include <windows.h>\n#endif\n"
+      ],
+      [
+        284,
+        284,
+        "}\n\n// Mandatory private contract with the game-specific early module. Never load\n// a second plugin here. Re-read the module on each query to handle unload.\nstatic cell_t sm_TR251_GetSlotContract(IPluginContext *, const cell_t *)\n{\n    static_assert(SM_MAXPLAYERS == 255, \"Wrong TR251 SDK\");\n#if defined(_WIN32) && defined(_M_IX86)\n    HMODULE mod = TR251_Provider();\n    if (!mod) return 0;\n    using Query = int (__cdecl *)();\n    Query query = reinterpret_cast<Query>(GetProcAddress(mod, \"TR251_Query\"));\n    int count = playerhelpers->GetMaxClients();\n    if (query && count >= 33 && count <= SM_MAXPLAYERS && query() == count)\n        return count;\n#endif\n    return 0;\n"
+      ],
+      [
+        1629,
+        1629,
+        "\t{ \"TR251_GetSlotContract\", sm_TR251_GetSlotContract },\n"
+      ]
+    ]
+  ],
+  "extensions/sdktools/vcaller.cpp": [
+    "c5476a082c78cf5f174cfe8fad606c507112300a8c40bd7927784bc46099eb0f",
+    "dc3d6bcdef1883c7684c6d20808cc48eea9bbd0c824758f6990091355ef7f58c",
+    [
+      [
+        30,
+        30,
+        "#include \"../../core/provider251.h\"\n"
+      ],
+      [
+        107,
+        107,
+        "#if defined PLATFORM_WINDOWS\n    // TR251-c: forwarded MM factories need not reside in the target image.\n    const char *binary = params[1] == SDKLibrary_Server ? \"server.dll\" :\n                         params[1] == SDKLibrary_Engine ? \"engine.dll\" : nullptr;\n    HMODULE target = TR251_GameBinary(TR251_Provider(),binary);\n    if(target) addrInBase = (void *)GetProcAddress(target,\"CreateInterface\");\n#else\n"
+      ],
+      [
+        113,
+        113,
+        "#endif\n"
+      ]
+    ]
+  ],
+  "extensions/sdktools/voice.cpp": [
+    "446c9d70f21f1eef35054c7d66bef19fb5aa14c6f184d2688385007059e99b9b",
+    "20be42fd91e83033e146e86bd318504764cddf1b0f0688d674dec20d6db1fedd",
+    [
+      [
+        0,
+        0,
+        "// Modified by Tank Run contributors 2026-12-24 for TR251 only. See SOURCES.zh-CN.md.\n"
+      ],
+      [
+        114,
+        115,
+        "\tif (client >= 1 && client <= SM_MAXPLAYERS && (args.ArgC() > 1) && (stricmp(args.Arg(0), \"vban\") == 0))\n"
+      ],
+      [
+        116,
+        117,
+        "\t\tfor (int i = 1; (i < args.ArgC()) && (i <= (SM_MAXPLAYERS + 31) / 32); i++)\n"
+      ],
+      [
+        119,
+        120,
+        "\t\t\tif (sscanf(args.Arg(i), \"%lx\", &mask) != 1) continue;\n"
+      ],
+      [
+        123,
+        124,
+        "\t\t\t\tint dest = 1 + j + 32 * (i - 1);\n                if (dest > SM_MAXPLAYERS) break;\n                g_ClientMutes[client][dest] = !!(mask & (1UL << j));\n"
+      ],
+      [
+        133,
+        133,
+        "    if (iSender < 1 || iReceiver < 1 || iSender > SM_MAXPLAYERS || iReceiver > SM_MAXPLAYERS)\n        RETURN_META_VALUE(MRES_IGNORED, bListen);\n"
+      ],
+      [
+        179,
+        179,
+        "    if (client < 1 || client > SM_MAXPLAYERS) return;\n    // Clear both directions even when no global voice override is registered.\n    for (int slot = 1; slot <= SM_MAXPLAYERS; ++slot)\n        g_ClientMutes[client][slot] = g_ClientMutes[slot][client] = false;\n"
+      ]
+    ]
+  ],
+  "plugins/include/clients.inc": [
+    "536ca886e475e8bad39dabfda16183c29474e30c53ce1863969e60bd1468a70b",
+    "1f79ef4d6acbac03de0ca971f4f9bb1ce8055cf8cc76ea3747e09a0827d6e6f2",
+    [
+      [
+        0,
+        0,
+        "// Modified by Tank Run contributors 2026-12-24 for TR251 only. See SOURCES.zh-CN.md.\n"
+      ],
+      [
+        71,
+        72,
+        "#define MAXPLAYERS      255  /**< Maximum number of players SourceMod supports */\n"
+      ]
+    ]
+  ],
+  "public/IPlayerHelpers.h": [
+    "55fa0f2ed6e632b59639d900c9edda4a0242d2ec42360bc7fcd87bb4d37979ab",
+    "31d958292eb025e8da47ffcfdfd317cf77862bef29a75bc159392514761d4ee5",
+    [
+      [
+        0,
+        0,
+        "// Modified by Tank Run contributors 2026-12-24 for TR251 only. See SOURCES.zh-CN.md.\n"
+      ],
+      [
+        51,
+        52,
+        "#define SM_MAXPLAYERS\t\t\t\t255\t\t/**< Maxplayer Count */\n"
+      ]
+    ]
+  ]
+}

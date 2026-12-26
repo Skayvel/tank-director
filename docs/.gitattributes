@@ -1,0 +1,3 @@
+guide/**/*.png binary
+# 核准原件使用 CRLF，并保留三处空白分隔行。
+guide/tank[123].html -text whitespace=cr-at-eol,-blank-at-eol

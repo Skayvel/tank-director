@@ -24,7 +24,7 @@
 
 #define TR_SURVIVOR_BODY_WIDTH      32.0
 #define TR_BAIT_PUNCH_MAX_EDGE_DIST (TR_SURVIVOR_BODY_WIDTH * 2.0) // 64.0 units
-#define TR_BAIT_REPLICA_SLOTS       32
+#define TR_BAIT_REPLICA_SLOTS       TR_REPLICA_SLOTS
 
 #define TR_BAIT_CAUSE_NONE              0
 #define TR_BAIT_CAUSE_SURVIVOR_UPDATE   1
@@ -94,7 +94,6 @@ enum struct TR_ReplicaBaitState
 int g_iNextTankLifeGen;
 int g_iNextAttackGen;
 
-int g_iTankLifeGen[MAXPLAYERS + 1];
 int g_iBaitClientHookUid[MAXPLAYERS + 1];
 TR_NativeBaitState g_NativeBait[MAXPLAYERS + 1];
 TR_ReplicaBaitState g_ReplicaBait[TR_BAIT_REPLICA_SLOTS];
@@ -1224,7 +1223,7 @@ bool TR_Bait_FinalizeNativeAttack(int tank, const char[] evalSource)
     if (triggeredByProp)
     {
         g_iStatBaitPunchExcludedObstacle++;
-        TR_LogEvent("骗拳排除（原版道具/门接触因果）：Tank#%d life=%d atk=%d 结算=%s",
+        TR_TraceEvent("骗拳排除（原版道具/门接触因果）：Tank#%d life=%d atk=%d 结算=%s",
             tank, lifeGen, attackGen, evalSource);
         return false;
     }
@@ -1237,14 +1236,14 @@ bool TR_Bait_FinalizeNativeAttack(int tank, const char[] evalSource)
     if (hitSurvivor)
     {
         g_iStatBaitPunchBlockedDeath++;
-        TR_LogEvent("骗拳命中免死（原版）：Tank#%d life=%d atk=%d 砸地=%d 命中生还者=#%d 途径掩码=0x%X 目标真人uid=%d 结算=%s",
+        TR_TraceEvent("骗拳命中免死（原版）：Tank#%d life=%d atk=%d 砸地=%d 命中生还者=#%d 途径掩码=0x%X 目标真人uid=%d 结算=%s",
             tank, lifeGen, attackGen, isGroundPound ? 1 : 0, firstHitVictim, hitMask, intendedHumanUid, evalSource);
         return false;
     }
 
     if (TR_HasNativeRockInFlight(tank))
     {
-        TR_LogEvent("骗拳跳过（原版存在未结算投石/原石）：Tank#%d life=%d atk=%d", tank, lifeGen, attackGen);
+        TR_TraceEvent("骗拳跳过（原版存在未结算投石/原石）：Tank#%d life=%d atk=%d", tank, lifeGen, attackGen);
         return false;
     }
 
@@ -1337,14 +1336,14 @@ void TR_Bait_BeginNativeSwing(int tank, bool isGroundPound, const char[] source)
         g_NativeBait[tank].qualified = true;
         g_NativeBait[tank].intendedHumanUid = GetClientUserId(human);
         g_NativeBait[tank].causeKind = causeKind;
-        TR_LogEvent("骗拳取样合格（原版实证因果）：Tank#%d life=%d atk=%d 来源=%s cause=%d 砸地=%d 目标真人=#%d 边缘距=%.1fu",
+        TR_TraceEvent("骗拳取样合格（原版实证因果）：Tank#%d life=%d atk=%d 来源=%s cause=%d 砸地=%d 目标真人=#%d 边缘距=%.1fu",
             tank, g_NativeBait[tank].lifeGen, attackGen, source, causeKind, isGroundPound ? 1 : 0, human, edgeDist);
     }
     else if (isProp)
     {
         g_NativeBait[tank].triggeredByProp = true;
         g_NativeBait[tank].causeKind = TR_BAIT_CAUSE_PROP;
-        TR_LogEvent("骗拳识别为道具/门接触出拳（原版排除）：Tank#%d life=%d atk=%d 来源=%s",
+        TR_TraceEvent("骗拳识别为道具/门接触出拳（原版排除）：Tank#%d life=%d atk=%d 来源=%s",
             tank, g_NativeBait[tank].lifeGen, attackGen, source);
     }
     else
@@ -1543,7 +1542,7 @@ void TR_Bait_OnReplicaClawStart(int slot, int replicaEnt, int targetClient)
     {
         g_ReplicaBait[slot].qualified = true;
         g_ReplicaBait[slot].intendedHumanUid = GetClientUserId(targetClient);
-        TR_LogEvent("骗拳取样合格（补位）：slot=%d ent=%d life=%d atk=%d 目标真人=#%d 边缘距=%.1fu",
+        TR_TraceEvent("骗拳取样合格（补位）：slot=%d ent=%d life=%d atk=%d 目标真人=#%d 边缘距=%.1fu",
             slot, replicaEnt, g_ReplicaBait[slot].lifeGen, attackGen, targetClient, edgeDist);
     }
 }
@@ -1641,14 +1640,14 @@ bool TR_Bait_OnReplicaClawSettled(int slot, int replicaEnt)
     if (hitSurvivor)
     {
         g_iStatBaitPunchBlockedDeath++;
-        TR_LogEvent("骗拳命中免死（补位）：slot=%d ent=%d life=%d atk=%d 命中生还者=#%d 途径掩码=0x%X 目标真人uid=%d",
+        TR_TraceEvent("骗拳命中免死（补位）：slot=%d ent=%d life=%d atk=%d 命中生还者=#%d 途径掩码=0x%X 目标真人uid=%d",
             slot, replicaEnt, lifeGen, attackGen, firstHitVictim, hitMask, intendedHumanUid);
         return false;
     }
 
     if (TC_CombatIsRockProtected(slot))
     {
-        TR_LogEvent("骗拳跳过（补位存在未结算投石/原石）：slot=%d ent=%d life=%d atk=%d", slot, replicaEnt, lifeGen, attackGen);
+        TR_TraceEvent("骗拳跳过（补位存在未结算投石/原石）：slot=%d ent=%d life=%d atk=%d", slot, replicaEnt, lifeGen, attackGen);
         return false;
     }
     g_ReplicaBait[slot].lastSlayedAttackGen = attackGen;

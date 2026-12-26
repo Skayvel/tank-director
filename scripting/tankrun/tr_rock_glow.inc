@@ -13,7 +13,7 @@
 //   - 零延迟状态机与单次快照精确恢复：
 //       * 原版路径：ThrowRockHelper Pre 同 tick 观测交接消除起手 4~5 ticks 空白；可选 TankAttack::OnContact Post
 //         当微秒捕获物理接触转锁；离手、打断、硬直、脱离投石序列、死亡、接管、换队、开关关闭、回合结束或卸载时
-//         当帧立即精确恢复该实体首次抓拍的原始发光快照（原为 0 则全部归零），绝不重复覆盖已激活快照，尸体零残留。
+//         仍持有末次写入时恢复该实体的原始快照，检测到外部接管则让权。
 //       * 补位路径：TC_ATTACK_ROCK 当 tick 激活全图可透视描边，OnGameFrame 每 tick 实时复核生命/致死状态与目标有效性，
 //         离手、取消、死亡或移除时当帧恢复。
 //   - 全图可透视常亮轮廓（无 LOS 视线遮挡熄灭、无远近距离裁剪）：
@@ -25,7 +25,7 @@
 #endif
 #define _tankrun_rock_glow_included
 
-#define TR_GLOW_MAX_REPLICAS                32
+#define TR_GLOW_MAX_REPLICAS                TR_REPLICA_SLOTS
 
 // 打包 RGB (L4D2 m_glowColorOverride = R + G*256 + B*65536)
 #define TR_GLOW_RGB(%1,%2,%3)               ((%1) | ((%2) << 8) | ((%3) << 16))
@@ -44,6 +44,7 @@
 enum struct TR_GlowSnapshot
 {
     bool captured;
+    bool yielded;
     int  entRef;
     int  origType;
     int  origColor;
@@ -128,7 +129,8 @@ stock bool TR_Glow_IsNativeTargetPathEnabled()
 
 bool TR_RockGlowEnabled()
 {
-    return TR_IsTankRunCoop() && g_cvRockTargetGlow != null && g_cvRockTargetGlow.BoolValue;
+    return TR_IsTankRunCoop() && !g_bRoundEnded && !g_bMapEnding && g_cvRockEnabled.BoolValue
+        && g_cvRockTargetGlow != null && g_cvRockTargetGlow.BoolValue;
 }
 
 bool TR_Glow_VerifyCodeBytes(Address baseAddr, int relOffset, const int[] expected, int count, int &mismatchOff, int &expectedByte, int &actualByte)
@@ -277,7 +279,7 @@ void TR_Glow_EnsureSnapshot(TR_GlowSnapshot snap, int entity)
     snap.origType = GetEntProp(entity, Prop_Send, "m_iGlowType");
     snap.origColor = GetEntProp(entity, Prop_Send, "m_glowColorOverride");
     snap.origRange = GetEntProp(entity, Prop_Send, "m_nGlowRange");
-    snap.origRangeMin = GetEntProp(entity, Prop_Send, "m_nGlowRangeMin");
+    snap.origRangeMin = HasEntProp(entity, Prop_Send, "m_nGlowRangeMin") ? GetEntProp(entity, Prop_Send, "m_nGlowRangeMin") : 0;
     snap.origFlashing = HasEntProp(entity, Prop_Send, "m_bFlashing") ? GetEntProp(entity, Prop_Send, "m_bFlashing") : 0;
 
     snap.lastType = snap.origType;
@@ -285,35 +287,71 @@ void TR_Glow_EnsureSnapshot(TR_GlowSnapshot snap, int entity)
     snap.lastRange = snap.origRange;
     snap.lastRangeMin = snap.origRangeMin;
     snap.lastFlashing = snap.origFlashing;
+    snap.yielded = false;
     snap.entRef = ref;
     snap.captured = true;
+}
+
+bool TR_Glow_MatchesLast(TR_GlowSnapshot snap, int entity)
+{
+    return GetEntProp(entity, Prop_Send, "m_iGlowType") == snap.lastType
+        && GetEntProp(entity, Prop_Send, "m_glowColorOverride") == snap.lastColor
+        && GetEntProp(entity, Prop_Send, "m_nGlowRange") == snap.lastRange
+        && (!HasEntProp(entity, Prop_Send, "m_nGlowRangeMin") || GetEntProp(entity, Prop_Send, "m_nGlowRangeMin") == snap.lastRangeMin)
+        && (!HasEntProp(entity, Prop_Send, "m_bFlashing") || GetEntProp(entity, Prop_Send, "m_bFlashing") == snap.lastFlashing);
+}
+
+// Restore each property at most once. A change to one field must neither
+// authorize overwriting that field nor strand the rest of our tint.
+void TR_Glow_RestoreField(int entity, const char[] prop, int last, int original)
+{
+    if (last != original && HasEntProp(entity, Prop_Send, prop) && GetEntProp(entity, Prop_Send, prop) == last)
+        SetEntProp(entity, Prop_Send, prop, original);
+}
+
+void TR_Glow_Yield(TR_GlowSnapshot snap, int entity)
+{
+    if (snap.yielded) return;
+    snap.yielded = true;
+    TR_Glow_RestoreField(entity, "m_iGlowType", snap.lastType, snap.origType);
+    TR_Glow_RestoreField(entity, "m_glowColorOverride", snap.lastColor, snap.origColor);
+    TR_Glow_RestoreField(entity, "m_nGlowRange", snap.lastRange, snap.origRange);
+    TR_Glow_RestoreField(entity, "m_nGlowRangeMin", snap.lastRangeMin, snap.origRangeMin);
+    if (HasEntProp(entity, Prop_Send, "m_bFlashing"))
+        TR_Glow_RestoreField(entity, "m_bFlashing", snap.lastFlashing, snap.origFlashing);
 }
 
 void TR_Glow_ApplyProps(TR_GlowSnapshot snap, int entity, int glowType, int color, int range, int rangeMin, int flashing)
 {
     TR_Glow_EnsureSnapshot(snap, entity);
-    if (snap.lastType != glowType || GetEntProp(entity, Prop_Send, "m_iGlowType") != glowType)
+    if (snap.yielded) return;
+    if (!TR_Glow_MatchesLast(snap, entity))
+    {
+        TR_Glow_Yield(snap, entity);
+        return;
+    }
+    if (snap.lastType != glowType)
     {
         SetEntProp(entity, Prop_Send, "m_iGlowType", glowType);
         snap.lastType = glowType;
     }
-    if (snap.lastColor != color || GetEntProp(entity, Prop_Send, "m_glowColorOverride") != color)
+    if (snap.lastColor != color)
     {
         SetEntProp(entity, Prop_Send, "m_glowColorOverride", color);
         snap.lastColor = color;
     }
-    if (snap.lastRange != range || GetEntProp(entity, Prop_Send, "m_nGlowRange") != range)
+    if (snap.lastRange != range)
     {
         SetEntProp(entity, Prop_Send, "m_nGlowRange", range);
         snap.lastRange = range;
     }
-    if (snap.lastRangeMin != rangeMin || GetEntProp(entity, Prop_Send, "m_nGlowRangeMin") != rangeMin)
+    if (snap.lastRangeMin != rangeMin && HasEntProp(entity, Prop_Send, "m_nGlowRangeMin"))
     {
         SetEntProp(entity, Prop_Send, "m_nGlowRangeMin", rangeMin);
         snap.lastRangeMin = rangeMin;
     }
     if (HasEntProp(entity, Prop_Send, "m_bFlashing")
-        && (snap.lastFlashing != flashing || GetEntProp(entity, Prop_Send, "m_bFlashing") != flashing))
+        && snap.lastFlashing != flashing)
     {
         SetEntProp(entity, Prop_Send, "m_bFlashing", flashing);
         snap.lastFlashing = flashing;
@@ -326,16 +364,7 @@ void TR_Glow_RestoreSnapshot(TR_GlowSnapshot snap, bool isReplica)
     {
         int ent = EntRefToEntIndex(snap.entRef);
         if (ent != INVALID_ENT_REFERENCE && TR_Glow_CanRestoreSubject(ent, isReplica))
-        {
-            SetEntProp(ent, Prop_Send, "m_iGlowType", snap.origType);
-            SetEntProp(ent, Prop_Send, "m_glowColorOverride", snap.origColor);
-            SetEntProp(ent, Prop_Send, "m_nGlowRange", snap.origRange);
-            SetEntProp(ent, Prop_Send, "m_nGlowRangeMin", snap.origRangeMin);
-            if (HasEntProp(ent, Prop_Send, "m_bFlashing"))
-            {
-                SetEntProp(ent, Prop_Send, "m_bFlashing", snap.origFlashing);
-            }
-        }
+            TR_Glow_Yield(snap, ent);
     }
     TR_GlowSnapshot empty;
     snap = empty;
@@ -551,6 +580,8 @@ void TR_Glow_RecordTargetObservation(int tank, int rawHandle, const char[] sourc
     int uid = (surv > 0) ? GetClientUserId(surv) : 0;
     int tankUid = GetClientUserId(tank);
     float now = GetGameTime();
+    TR_PairObserve(tank, surv, now);
+    if (!TR_RockGlowEnabled() && !TR_BaitRockEnabled()) return;
     g_iStatGlowNativeReads++;
 
     // 骗饼观测与仇恨描边开关完全解耦：只要只读路径就绪即实时投喂当前观测（含失效清零）
@@ -578,7 +609,7 @@ void TR_Glow_RecordTargetObservation(int tank, int rawHandle, const char[] sourc
             if (prevUid != uid || g_GlowNativeTank[tank].targetUid != uid)
             {
                 g_iStatGlowNativeLockHits++;
-                TR_LogEvent("仇恨描边原版观测（%s）：Tank#%d gen=%d raw=0x%08X (idx=%d ser=%d) -> surv=#%d uid=%d (prevRaw=0x%08X prevUid=%d)",
+                TR_TraceEvent("仇恨描边原版观测（%s）：Tank#%d gen=%d raw=0x%08X (idx=%d ser=%d) -> surv=#%d uid=%d (prevRaw=0x%08X prevUid=%d)",
                     sourceTag, tank, g_iGlowActiveThrowGen[tank], rawHandle, entIdx, serial, surv, uid, prevRaw, prevUid);
             }
             TR_Glow_UpdateNativeTank(tank);
@@ -600,7 +631,7 @@ public MRESReturn TR_Glow_DetourThrowRockHelperPre(Address pTankAttack, DHookPar
     {
         return MRES_Ignored;
     }
-    if (!TR_RockGlowEnabled() && !TR_BaitRockEnabled())
+    if (!TR_RockGlowEnabled() && !TR_BaitRockEnabled() && !TR_PairEnabled())
     {
         return MRES_Ignored;
     }
@@ -617,6 +648,11 @@ public MRESReturn TR_Glow_DetourThrowRockHelperPre(Address pTankAttack, DHookPar
     int uid = (surv > 0) ? GetClientUserId(surv) : 0;
     int tankUid = GetClientUserId(tank);
 
+    if (!TR_RockGlowEnabled() && !TR_BaitRockEnabled())
+    {
+        TR_PairObserve(tank, surv, GetGameTime());
+        return MRES_Ignored;
+    }
     // 记录同步调用栈上下文（供 Pre..Post 内调用方读取）
     g_iGlowInHelperTank = tank;
     g_iGlowInHelperTankUid = tankUid;
@@ -648,7 +684,7 @@ public MRESReturn TR_Glow_DetourAttackContactPost(Address pTankAttack, DHookRetu
     {
         return MRES_Ignored;
     }
-    if (!TR_RockGlowEnabled() && !TR_BaitRockEnabled())
+    if (!TR_RockGlowEnabled() && !TR_BaitRockEnabled() && !TR_PairEnabled())
     {
         return MRES_Ignored;
     }
@@ -808,7 +844,7 @@ void TR_Glow_BeginNativeThrow(int tank)
         if (TR_RockGlowEnabled())
         {
             g_iStatGlowNativeLockHits++;
-            TR_LogEvent("仇恨描边起手当帧锁定：Tank#%d gen=%d raw=0x%08X -> uid=%d",
+            TR_TraceEvent("仇恨描边起手当帧锁定：Tank#%d gen=%d raw=0x%08X -> uid=%d",
                 tank, newGen, initRaw, initTargetUid);
         }
     }
@@ -890,7 +926,7 @@ void TR_Glow_SetTankLockState(TR_GlowTankState state, TR_GlowSnapshot snap, int 
         {
             state.switchedTarget = true;
             g_iStatGlowSwitchHits++;
-            TR_LogEvent("仇恨描边中途转锁：TankEnt#%d gen=%d prevUid=%d -> newUid=%d",
+            TR_TraceEvent("仇恨描边中途转锁：TankEnt#%d gen=%d prevUid=%d -> newUid=%d",
                 subjectEnt, throwGen, state.targetUid, newTargetUid);
         }
         state.targetUid = newTargetUid;
@@ -900,7 +936,13 @@ void TR_Glow_SetTankLockState(TR_GlowTankState state, TR_GlowSnapshot snap, int 
     // 先确保已抓拍真实 Tank 本体原始发光快照（单次锁保护，绝不覆盖）
     TR_Glow_EnsureSnapshot(snap, subjectEnt);
 
-    // 全图可透视常亮轮廓：m_iGlowType=3，m_nGlowRange=0（无最大距离衰减裁剪），m_nGlowRangeMin=0（零近距盲区）
+    if (snap.origType || snap.origColor || snap.origFlashing)
+    {
+        snap.yielded = true;
+        return;
+    }
+
+    // 请求常亮与无限距离。客户端仍取决于网络可见性和渲染支持。
     int color = state.switchedTarget ? TR_GLOW_COLOR_SWITCH : TR_GLOW_COLOR_LOCK;
     int flashing = state.switchedTarget ? 1 : 0;
     TR_Glow_ApplyProps(snap, subjectEnt, TR_GLOW_TYPE_CONSTANT, color, TR_GLOW_RANGE_UNLIMITED, TR_GLOW_RANGE_MIN_NONE, flashing);
@@ -975,6 +1017,7 @@ void TR_Glow_OnClientGoneOrDead(int client)
     {
         return;
     }
+    TR_PairClientGone(client);
     TR_Glow_EndNativeThrow(client);
 
     int uid = IsClientConnected(client) ? GetClientUserId(client) : 0;
@@ -1038,8 +1081,9 @@ void TR_Glow_ClearAll()
 
 void TR_Glow_OnConVarChanged(ConVar convar, const char[] oldValue, const char[] newValue)
 {
-    #pragma unused convar, oldValue, newValue
-    if (!TR_RockGlowEnabled())
+    #pragma unused oldValue, newValue
+    // A cosmetic toggle must not reset shared observations used by bait checks.
+    if (convar != g_cvRockTargetGlow && convar != g_cvRockEnabled && !TR_RockGlowEnabled())
     {
         TR_Glow_ClearAll();
     }
@@ -1053,6 +1097,7 @@ void TR_Glow_OnPluginStart()
 {
     TR_Glow_ClearAll();
     TR_Glow_InstallNativeTargetDetour();
+    g_cvRockEnabled.AddChangeHook(TR_Glow_OnConVarChanged);
     if (g_cvRockTargetGlow != null)
     {
         g_cvRockTargetGlow.AddChangeHook(TR_Glow_OnConVarChanged);
@@ -1089,14 +1134,14 @@ int TR_Glow_CountActiveGroups()
     int count = 0;
     for (int t = 1; t <= MaxClients; t++)
     {
-        if (g_GlowNativeTank[t].targetUid != 0 && g_GlowSnapNative[t].captured)
+        if (g_GlowNativeTank[t].targetUid != 0 && g_GlowSnapNative[t].captured && !g_GlowSnapNative[t].yielded)
         {
             count++;
         }
     }
     for (int s = 0; s < TR_GLOW_MAX_REPLICAS; s++)
     {
-        if (g_GlowReplicaTank[s].targetUid != 0 && g_GlowSnapReplica[s].captured)
+        if (g_GlowReplicaTank[s].targetUid != 0 && g_GlowSnapReplica[s].captured && !g_GlowSnapReplica[s].yielded)
         {
             count++;
         }
@@ -1104,25 +1149,37 @@ int TR_Glow_CountActiveGroups()
     return count;
 }
 
+void TR_Glow_ClearSubjects()
+{
+    for (int t = 1; t <= MaxClients; t++)
+    {
+        if (g_GlowSnapNative[t].captured || g_GlowNativeTank[t].targetUid != 0)
+        {
+            TR_Glow_ClearTankState(g_GlowNativeTank[t], g_GlowSnapNative[t], false);
+        }
+    }
+    for (int s = 0; s < TR_GLOW_MAX_REPLICAS; s++)
+    {
+        if (g_GlowSnapReplica[s].captured || g_GlowReplicaTank[s].targetUid != 0)
+        {
+            TR_Glow_ClearReplicaTank(s);
+        }
+    }
+}
+
+public void OnPluginPauseChange(bool pause)
+{
+    if (!pause) return;
+    TR_PairClear();
+    TR_Glow_ClearSubjects();
+}
+
 // 由 OnGameFrame 每 tick 实时调用：极轻量维护全部原版 AI Tank 与容量补位 Tank 的投石序列脱离兜底、目标有效性与本体可透视常亮属性重同步
 void TR_Glow_SyncAllNativeTanks()
 {
     if (!TR_RockGlowEnabled())
     {
-        for (int t = 1; t <= MaxClients; t++)
-        {
-            if (g_GlowSnapNative[t].captured || g_GlowNativeTank[t].targetUid != 0)
-            {
-                TR_Glow_ClearTankState(g_GlowNativeTank[t], g_GlowSnapNative[t], false);
-            }
-        }
-        for (int s = 0; s < TR_GLOW_MAX_REPLICAS; s++)
-        {
-            if (g_GlowSnapReplica[s].captured || g_GlowReplicaTank[s].targetUid != 0)
-            {
-                TR_Glow_ClearReplicaTank(s);
-            }
-        }
+        TR_Glow_ClearSubjects();
         return;
     }
 

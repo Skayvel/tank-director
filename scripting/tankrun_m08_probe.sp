@@ -8,7 +8,7 @@
 #include <sdktools>
 #include <left4dhooks>
 
-#define VERSION "1.0.0"
+#define VERSION "1.0.1"
 
 public Plugin myinfo =
 {
@@ -64,7 +64,7 @@ static const char g_ConfigNames[][] =
 {
     "tankrun_enabled", "tankrun_log_events", "tankrun_firstrock_enabled",
     "tankrun_firstrock_timeout", "tankrun_firstrock_attempts", "tankrun_rock_enabled",
-    "tankrun_rock_min_delay", "tankrun_rock_force_scale", "tankrun_target_scan",
+    "tankrun_rock_min_delay", "tankrun_rock_force_scale", "tankrun_rock_types", "tankrun_target_scan",
     "tankrun_target_mode", "tankrun_auto_spawn", "z_allow_ai_to_use_abilities",
     "z_tank_throw_interval", "tank_throw_min_interval", "tank_throw_allow_range"
 };
@@ -74,7 +74,7 @@ public void OnPluginStart()
 {
     BuildPath(Path_SM, g_Log, sizeof(g_Log), "logs/tankrun_m08_probe.log");
     g_Rocks = new StringMap();
-    RegAdminCmd("sm_m08_begin", Command_Begin, ADMFLAG_CONFIG, "sm_m08_begin <off|on|fail>");
+    RegAdminCmd("sm_m08_begin", Command_Begin, ADMFLAG_CONFIG, "sm_m08_begin <off|on|fail> (fail tests the rock master switch)");
     RegAdminCmd("sm_m08_end", Command_End, ADMFLAG_CONFIG, "Finish the M08 recording");
     HookEvent("tank_spawn", Event_Spawn, EventHookMode_Post);
     HookEvent("player_death", Event_Death, EventHookMode_Post);
@@ -175,6 +175,12 @@ public Action Command_Begin(int client, int args)
             label, off ? 0 : 1, fail ? 0 : 1, first, rock);
         return Plugin_Handled;
     }
+    if (!off && !fail && (ReadCvar("z_allow_ai_to_use_abilities", 1.0) == 0.0
+        || ReadCvar("tankrun_rock_types", 1.0) == 0.0))
+    {
+        ReplyToCommand(client, "[M08] Arm on requires enabled AI abilities and at least one allowed rock type.");
+        return Plugin_Handled;
+    }
     if (ReadCvar("tankrun_log_events", -1.0) <= 0.0)
     {
         ReplyToCommand(client, "[M08] Enable the control center event log first: sm_tank_log 1.");
@@ -227,6 +233,10 @@ public Action Command_Begin(int client, int args)
     }
     g_Timer = CreateTimer(0.25, Timer_Observe, _, TIMER_REPEAT);
     ReplyToCommand(client, "[M08] Recording run %d (%s), control %s. Spawn one AI Tank now.", g_Run, g_Label, control);
+    if (fail)
+    {
+        ReplyToCommand(client, "[M08] The rock master switch is off. Test the disabled gate. For a timeout trial, use arm on.");
+    }
     return Plugin_Handled;
 }
 

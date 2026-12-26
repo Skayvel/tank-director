@@ -1,36 +1,30 @@
-# Tank Run Control Center v2.3.3 对应源码
+# v2.6.0 对应源码与校验
 
-下载或收到 `TankRun-Control-Center-v2.3.3-full.zip` 后，将整个包解压到工作目录。插件的完整项目源码就在包内的 `scripting/`，可直接阅读、修改和重新构建。源码与已编译插件一起交付，无需账号或另行申请。
+完整包与常规包来自同一次构建。完整包位于同一发行页，附所有已分发 SMX 的自有源码、三份 gamedata、编译和分发脚本、示例与测试。只需修改或重编常规版时，无需构建个人平台。
 
-| 位置 | 内容 |
+| 文件 | 来源与用途 |
 |---|---|
-| `scripting/tankdirector_menu.sp` | 控制中心的编译入口 |
-| `scripting/tankrun/` | 刷点、轮换、首石、投石仇恨描边、死门与免友伤/免涉水减速规则、骗拳与近距骗石处死、开场/团灭流程、菜单、状态与诊断（共 13 个 `.inc`） |
-| `scripting/tankrun_capacity.sp`、`scripting/tankrun_capacity/` | 编译时内嵌至控制中心的补位 Tank 容量模块（亦可独立编译） |
-| `scripting/tankrun_human_seats.sp` 及辅助 `.sp` | 编译时内嵌的真人席位/挂机清位模块，以及遥测、探针、日志等全部 7 个编译目标源码 |
-| `addons/sourcemod/` | 供服主直接安装的 `plugins/tankdirector_menu.smx` 与全部 3 份 Windows x86 `gamedata/*.txt` |
-| `configs/` | 服务器配置与设置文件样例 |
-| `tools/` | Windows 构建（`build.ps1`）、打包（`package.ps1`）、链接审计（`check-links.ps1`）与 SMX 段级比对（`compare-smx.py`）脚本 |
-| `SHA256SUMS.txt` | 包内全部交付文件的 SHA-256 校验值，路径相对于解压目录 |
+| `plugins/standard/tankdirector_menu.smx` | [入口](scripting/tankdirector_menu.sp) 与 [模块](scripting/tankrun/)，无 255 宏。常规包部署主件和[三份数据](gamedata/)，包根另附 LICENSE 与[安装说明](docs/getting-started/standard.md) |
+| `plugins/direct/tankdirector_menu.smx` | 同一入口，定义 `TR_DIRECT=1`，255 头和对应 Direct 运行时 |
+| `plugins/standalone/tankdirector_menu.smx` | 同一入口，定义 `TR_STANDALONE=1`，255 头和独立管理器运行时 |
+| `scripting/tankrun_capacity.sp`、`scripting/tankrun_capacity/`、`scripting/tankrun_human_seats.sp` | 嵌入主件，亦可独立编译。独立入口不随常规包安装 |
+| [平台源码](platform/README.md) | 用户在本地准备上游、补丁与工具链，按[平台构建](platform/BUILD.md)生成专属目录。发布包里没有生成的运行库或管理器 |
+| [诊断工具](docs/reference/diagnostics.md) | 含遥测、日志、探针和离线回归。按各自协议读取，不记录或附送个人日志 |
+| [251-f](legacy/251-f/SOURCES.zh-CN.md) | 单独版本的维护源码。原生依赖、构建和安装流程与新主件分开 |
 
-## 安装
+## 先核验
 
-在已装好 MetaMod:Source、SourceMod 1.12 和 Left4DHooks（建议同时启用 DHooks 扩展）的服务器上，将包内的 `addons/` 合并到游戏的 `left4dead2/addons/`（确保 `tankdirector_menu.smx` 与 `tankrun_firstrock.txt`、`tankrun_wipe.txt`、`tankrun_rocktarget.txt` 一并就位）。升级前备份同名文件。重启服务端后用 `sm plugins list` 核对 `Tank Run Control Center 2.3.3`，管理员进游戏输入 `!tank` 或 `!tank2` 即可打开一/二号控制菜单。
-
-## 从源码构建
-
-准备 Windows 版 [SourceMod 1.12](https://www.sourcemod.net/downloads.php?branch=1.12-dev) 的编译器和配套 `include/`（含 `dhooks.inc`）。本次正式版验证使用 SourcePawn **1.12.0.7260**（`-E` 警告视为错误严格模式）。从 [Left4DHooks 上游](https://github.com/SilvDev/Left4DHooks/tree/main/sourcemod/scripting/include) 获取全套 `left4dhooks*.inc`（包括主头文件及其引入的 `left4dhooks_anim`、`left4dhooks_silver`、`left4dhooks_lux_library`、`left4dhooks_stocks`），放到 SourceMod 的 `scripting/include/` 下，或通过 `-ExtraInclude` 指定单独目录。
-
-在解压目录打开 PowerShell，将示例中的路径换成本机 SourceMod 的 `scripting` 目录，然后运行：
+建议 Python 3.13，保持原始换行，在解压根目录运行。Git 仓库只存源码，完整附件另有三份插件。源码树、完整包及维护包各有独立清单，清单本身不自引。常规包对照发行页外部清单。先从可信的发行页核对外部摘要。
 
 ```powershell
-.\tools\build.ps1 -Target all -SourceMod 'C:\server\left4dead2\addons\sourcemod\scripting'
-Get-FileHash .\addons\sourcemod\plugins\tankdirector_menu.smx -Algorithm SHA256
-python .\tools\compare-smx.py .\addons\sourcemod\plugins\tankdirector_menu.smx .\build\tankdirector_menu.smx
+python -B -X utf8 verify.py
+python -B -X utf8 verify.py --test
 ```
 
-新编译的产物位于 `build/tankdirector_menu.smx`（及同目录其余 6 个辅助 `.smx`），随包发行的插件哈希见 `SHA256SUMS.txt`。由于 `spcomp` 会写入编译时刻字符串或栈估算值，整包 SHA-256 会随编译时刻变化，且 `tools/compare-smx.py` 中 `.data` 段显示 `no`（进程退出码 `1`）属正常现象；核对 `.code`、`.publics`、`.pubvars`、`.natives`、`.names` 五段均为 `YES` 即证明源码同源。
+[编译步骤与头文件隔离](docs/build.md)列出准备 SDK、编译三种主件、测试两种编译环境和复建原版附件的命令。[逐节记录](docs/artifacts.json)固定原始 SHA-256、插件元数据及规范化后的 22 节摘要。编译器会写入时间，重编件的完整文件摘要可以不同。核对时只统一标准时间字段。
 
-## 许可与再分发
+## 授权与来源
 
-项目自有代码沿用 GPL-3.0-or-later。发行包所含组合插件按 GPLv3 分发。许可全文见 [LICENSE](LICENSE)，第三方归属、链接例外及 gamedata 说明见 [NOTICE](NOTICE)。若原样转发这一版，直接提供完整 ZIP 即可让接收者同时取得源码与许可；若分发修改后的插件，请随附与修改版相对应的源码和构建说明。
+[组件清单](third_party/README.md) · [NOTICE](NOTICE) · [GPL 正文](LICENSE) · [平台许可和固定提交](platform/NOTICE.md)
+
+保留项目原作者、各文件许可、上游来源与链接例外。分发修改版时一并提供对应修改源码、脚本、许可和可取得的依赖说明。个人平台的本地生成物含外部依赖或本机副本数据，须留在本地。

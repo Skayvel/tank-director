@@ -15,6 +15,9 @@ bool  g_bTankIsAi[MAXPLAYERS + 1];
 int   g_iTankUserId[MAXPLAYERS + 1];
 int   g_iTankBirthOrder[MAXPLAYERS + 1];
 int   g_iNextTankBirthOrder;
+bool g_TCSpawning;
+int g_PendingTankUid, g_PendingSerial;
+float g_PendingTankDeadline;
 float g_fTankSpawnTime[MAXPLAYERS + 1];
 float g_fTankBaseSpeed[MAXPLAYERS + 1];
 
@@ -54,13 +57,22 @@ float g_fTankNextVictimTrace[MAXPLAYERS + 1];
 float g_fTankNextThrowTrace[MAXPLAYERS + 1];
 float g_fTankLastContactScan[MAXPLAYERS + 1];
 
+bool g_TCConflict;
 bool g_bAutoRunning;
 float g_fAutoSpawnNext = 0.0;
 bool  g_bRoundEnded;
 bool  g_bHumanLeftStart;
 bool  g_bFrontPhaseOpen;
 bool  g_bFrontSpawnOwned;
+float g_FrontRequestPoint[3];
+bool  g_FrontRequestCovered;
 bool  g_bFrontReplacement;
+int g_RockClientLife[MAXPLAYERS + 1];
+int g_iTankLifeGen[MAXPLAYERS + 1]; // Shared tracking generation for menu, profiles and bait.
+bool g_ForceRetirement[MAXPLAYERS + 1];
+int g_RetiringCount;
+int g_KicksRequested;
+int g_KickDisconnects;
 int   g_iReplacementUserId;
 int   g_iReplacementTick;
 float g_fReplacementStarted;
@@ -515,7 +527,7 @@ int TR_FindVisibleSurvivor(int tank, float maxRange = 1500.0)
 }
 
 // ---------------------------------------------------------------- 生成位置
-bool TR_IsSpawnPosClear(const float pos[3])
+bool TR_IsSpawnPosClear(const float pos[3], bool front = false)
 {
     float mins[3] = {-24.0, -24.0, 0.0};
     float maxs[3] = {24.0, 24.0, 80.0};
@@ -530,8 +542,19 @@ bool TR_IsSpawnPosClear(const float pos[3])
     start = pos;
     start[2] += 20.0;
     end = pos;
-    end[2] -= 300.0;
-    TR_TraceRayFilter(start, end, MASK_SOLID, RayType_EndPoint, TR_FilterNothing, 0);
+    // Reuse the existing downward ray. A road far below a bridge or a
+    // client under the candidate is not nearby support for this spawn.
+    if (front)
+    {
+        end[2] -= 32.0;
+        TR_TraceRayFilter(start, end, MASK_PLAYERSOLID, RayType_EndPoint, TR_LeadSpawnCoverFilter, 0);
+        if (TR_StartSolid() || TR_AllSolid()) return false;
+    }
+    else
+    {
+        end[2] -= 300.0;
+        TR_TraceRayFilter(start, end, MASK_SOLID, RayType_EndPoint, TR_FilterNothing, 0);
+    }
     if (!TR_DidHit())
     {
         return false;
@@ -577,6 +600,7 @@ bool TR_GetAimSpawnPos(int client, float pos[3], float ang[3])
 // ---------------------------------------------------------------- 跟踪与清理
 void TR_ResetTank(int client, const char[] reason)
 {
+    TR_ProfileNewLife(client);
     if (!g_bTankTracked[client])
     {
         return;
@@ -635,6 +659,11 @@ bool TR_TrackTank(int client, const char[] reason, bool fromSpawnEvent = false)
         return false;
     }
     int uid = GetClientUserId(client);
+    if (uid == g_PendingTankUid && GetClientSerial(client) == g_PendingSerial)
+    {
+        g_PendingTankUid = 0;
+        g_PendingSerial = 0;
+    }
     if (g_bTankTracked[client] && g_iTankUserId[client] == uid)
     {
         if (fromSpawnEvent && g_iTankBirthOrder[client] == 0)
@@ -682,6 +711,8 @@ void TR_ResetAllTanks(const char[] reason)
     g_bScriptThinkDisabled = false;
     g_iOriginalStockLimit = 0;
     g_iLastManagedStockLimit = 0;
+    g_LastInterval = 0.0;
+    g_OriginalInterval = 0.0;
     g_iNextTankBirthOrder = 0;
     g_iPeakLiveAiTanks = 0;
     TR_ResetFrontCycle();
@@ -759,15 +790,41 @@ void TR_SyncTanks()
     }
 }
 
+#include "tr_native.inc"
+
+// One native request has been accepted but tank_spawn may arrive later.
+// Do not let a twin, manual request or fallback count the same vacancy twice.
+bool TR_NativePending()
+{
+    if (g_PendingTankUid <= 0) return false;
+    int client = GetClientFromSerial(g_PendingSerial);
+    // A timeout ends the batch, not the reservation of a still connected client.
+    return client > 0 && GetClientOfUserId(g_PendingTankUid) == client && !TR_IsTankClient(client);
+}
+
 // ---------------------------------------------------------------- 生成实现
 int TR_SpawnAt(const float pos[3], const float ang[3], int requester, char[] message, int msglen)
 {
+    if (g_TCConflict || g_bFrontSpawnOwned || g_TCSpawning || TR_NativePending() || !TR_FreeNativeSlots())
+    {
+        strcopy(message, msglen, "等待生成完成或实际空槽");
+        return 0;
+    }
+    if (!TR_AdmitTank(false))
+    {
+        strcopy(message, msglen, "实体余量不足，暂停生成。请在聊天输入 !tank3 检查");
+        return 0;
+    }
+    g_FrontRequestPoint = pos;
+    g_FrontRequestCovered = TR_IsTankRunMode() && TR_LeadSpawnNeedsCover();
+    g_PostSlot = 0;
+    g_ForwardSeen = false;
     g_bFrontSpawnOwned = true;
     int tank = L4D2_SpawnTank(pos, ang);
     g_bFrontSpawnOwned = false;
     // 引擎返回的实体可能在同一帧内尚未完成 Tank 初始化，这里只要求是有效客户端实体；
     // 真正的 Tank 判定由 tank_spawn 事件与周期扫描完成。
-    if (tank <= 0 || tank > MaxClients || !IsClientInGame(tank))
+    if (!TR_ClientIdentity(tank) || !IsFakeClient(tank))
     {
         g_iStatSpawnFail++;
         Format(message, msglen, "引擎 SpawnTank 失败（返回 %d）", tank);
@@ -775,15 +832,36 @@ int TR_SpawnAt(const float pos[3], const float ang[3], int requester, char[] mes
             pos[0], pos[1], pos[2], tank, GetClientCount(false), MaxClients, TR_CountTanks(false));
         return 0;
     }
+    if ((!g_ForwardSeen || g_PostSlot != tank
+        || g_PostSerial != GetClientSerial(tank) || g_PostUid != GetClientUserId(tank)))
+    {
+        g_iStatSpawnFail++;
+        Format(message, msglen, "unverified pre=%d post=%d returned=%d", g_ForwardSeen, g_PostSlot, tank);
+        return 0;
+    }
+    if (g_BatchRequested && g_BatchSeen[tank] == GetClientSerial(tank))
+    {
+        strcopy(message, msglen, "duplicate");
+        return 0;
+    }
     g_iStatSpawns++;
     if (TR_IsTankClient(tank))
     {
+        TR_LogSpawnOrigin(tank, pos, false);
         TR_TrackTank(tank, "插件生成");
         TR_ApplyHealthPolicy(tank, "插件生成");
     }
+    else
+    {
+        g_PendingTankUid = GetClientUserId(tank);
+        g_PendingSerial = GetClientSerial(tank);
+        g_PendingTankDeadline = GetGameTime() + 1.0;
+        Format(message, msglen, "已申请原生 Tank #%d，等待出生确认", tank);
+        return tank;
+    }
     int who = 0;
     float dist = TR_NearestSurvivorDistance(pos, who);
-    TR_LogEvent("生成 Tank 客户端#%d pos=(%.1f, %.1f, %.1f) 发起者=%d 最近幸存者=%d 距离=%.0f",
+    TR_LogEvent("生成 Tank 客户端#%d 申请点=(%.1f, %.1f, %.1f) 发起者=%d 最近幸存者=%d 申请距离=%.0f",
         tank, pos[0], pos[1], pos[2], requester, who, dist);
     if (who > 0)
     {
@@ -912,9 +990,14 @@ int TR_SpawnNearSurvivor(int requester, char[] message, int msglen, bool enforce
     return 0;
 }
 
-int TR_SpawnNow(int requester, TR_SpawnMode mode, char[] message, int msglen)
+int TR_SpawnNow(int requester, TR_SpawnMode mode, char[] message, int msglen, int once = 0)
 {
     message[0] = '\0';
+    if (g_TCConflict)
+    {
+        strcopy(message, msglen, "Capacity conflict. Cold restart required.");
+        return 0;
+    }
     if (!TR_FeatureEnabled())
     {
         Format(message, msglen, "插件已关闭（tankrun_enabled=0）");
@@ -929,32 +1012,17 @@ int TR_SpawnNow(int requester, TR_SpawnMode mode, char[] message, int msglen)
     }
     if (TR_IsTankRunMode())
     {
-        if (!TR_HumanHasLeftStart() || !TR_VScriptReadFrontPhase() || g_bRoundEnded)
-        {
-            strcopy(message, msglen, "当前阶段禁止生成，请先让真人离开起始安全区");
-            return 0;
-        }
-        int limit = TR_FrontEffectiveLimit();
-        if (TR_FrontTankCount() >= limit)
-        {
-            Format(message, msglen, "已达当前有效上限 %d，自动轮换会按周期补位", limit);
-            return 0;
-        }
-        float pos[3], ang[3];
-        char site[192];
-        if (!TR_FindLeadTankSpawn(pos, ang, site, sizeof(site)))
-        {
-            strcopy(message, msglen, site);
-            return 0;
-        }
-        int tank = TR_SpawnFrontAt(pos, ang, requester, message, msglen);
-        TR_Log("前线生成（手动）：%s；%s", site, message);
-        return tank;
+        return TR_StartBatch(requester, false, message, msglen, once);
+    }
+    if (once)
+    {
+        strcopy(message, msglen, "指定单批数量仅适用于 Tank Run");
+        return 0;
     }
     int connected = GetClientCount(false);
-    if (connected >= MaxClients)
+    if (!TR_FreeNativeSlots())
     {
-        Format(message, msglen, "客户端槽位已满 %d/%d（%d 只 Tank）。请先处死一只 AI Tank 腾位", connected, MaxClients, TR_CountTanks(false));
+        Format(message, msglen, "原版可用位为零或槽位超限 %d/%d（%d 只 Tank，含交接保留策略）", connected, MaxClients, TR_CountTanks(false));
         TR_Log("生成被拒绝：%s", message);
         g_iStatSpawnFail++;
         return 0;
@@ -1000,7 +1068,7 @@ int TR_SpawnNow(int requester, TR_SpawnMode mode, char[] message, int msglen)
 }
 
 // ---------------------------------------------------------------- 生命与伤害
-void TR_ApplyHealthPolicy(int client, const char[] source)
+void TR_ApplyHealthPolicy(int client, const char[] source, bool syncScript = true)
 {
     if (!TR_FeatureEnabled() || !TR_IsAiTank(client))
     {
@@ -1021,7 +1089,7 @@ void TR_ApplyHealthPolicy(int client, const char[] source)
         SetEntityHealth(client, maxhp);
     }
 
-    if ((hp > 0 || maxhp > 0) && g_cvModeHealth.BoolValue && TR_IsTankRunMode())
+    if (syncScript && (hp > 0 || maxhp > 0) && g_cvModeHealth.BoolValue && TR_IsTankRunMode())
     {
         int value = hp > 0 ? hp : maxhp;
         int idx = TR_FindParamByVField(TRV_TANKHEALTH);
@@ -1083,98 +1151,41 @@ bool TR_FastSlotReclaimActive()
     return mode >= 2 || (mode == 1 && TR_IsTankRunMode());
 }
 
-int TR_CountDyingAiTankSlots(bool excludeDeferredKick = false)
+int TR_CountDyingAiTankSlots()
 {
-    int count = 0;
+    int count;
     for (int i = 1; i <= MaxClients; i++)
-    {
         if (IsClientInGame(i) && IsFakeClient(i) && !IsPlayerAlive(i)
             && GetClientTeam(i) == 3 && GetEntProp(i, Prop_Send, "m_zombieClass") == 8
-            && !IsClientInKickQueue(i)
-            && (!excludeDeferredKick || !TR_BaitRockHasDeferredKick(GetClientUserId(i))))
-        {
-            count++;
-        }
-    }
+            && !IsClientInKickQueue(i)) count++;
     return count;
 }
 
-int TR_ReclaimDyingAiTankSlots()
+bool TR_KillTank(int client, const char[] source, bool releaseSlot = false, int baitGen = 0)
 {
-    if (!TR_FastSlotReclaimActive())
-    {
-        return 0;
-    }
-    int reclaimed = 0;
-    for (int i = 1; i <= MaxClients; i++)
-    {
-        if (IsClientInGame(i) && IsFakeClient(i) && !IsPlayerAlive(i)
-            && GetClientTeam(i) == 3 && GetEntProp(i, Prop_Send, "m_zombieClass") == 8
-            && !IsClientInKickQueue(i) && !TR_BaitRockHasDeferredKick(GetClientUserId(i)))
-        {
-            KickClient(i, "Tank Run: releasing a dying AI Tank slot");
-            reclaimed++;
-        }
-    }
-    return reclaimed;
-}
-
-public void TR_KickRetiredTankFrame(any userid)
-{
-    if (g_bMapEnding || TR_BaitRockHasDeferredKick(userid))
-    {
-        return;
-    }
-    int client = GetClientOfUserId(userid);
-    if (client > 0 && IsClientInGame(client) && IsFakeClient(client) && !IsPlayerAlive(client)
-        && GetClientTeam(client) == 3 && GetEntProp(client, Prop_Send, "m_zombieClass") == 8
-        && !IsClientInKickQueue(client))
-    {
-        KickClient(client, "Tank Run: releasing a retired AI Tank slot");
-    }
-}
-
-bool TR_KillTank(int client, const char[] source, bool releaseSlot = false)
-{
-    if (!TR_IsTankClient(client))
-    {
-        return false;
-    }
+    if (!TR_IsTankClient(client)) return false;
     int userid = GetClientUserId(client);
+    int serial = GetClientSerial(client);
+    int life = g_RockClientLife[client];
+    bool bot = IsFakeClient(client);
+    if (!baitGen) TR_BaitRockOtherCause(client);
+    g_ForceRetirement[client] = releaseSlot && bot;
     TR_LogEvent("击杀 Tank 客户端#%d（%s）", client, source);
     SDKHooks_TakeDamage(client, 0, 0, 100000.0, DMG_GENERIC);
-    if (GetClientOfUserId(userid) == client && TR_IsTankClient(client))
-    {
+    // Damage may synchronously transfer control or spawn a different life.
+    if (GetClientFromSerial(serial) == client && GetClientOfUserId(userid) == client
+        && life == g_RockClientLife[client] && TR_IsTankClient(client) && IsFakeClient(client) == bot
+        && (!baitGen || TR_BaitRockMayFinishKill(client, baitGen)))
         ForcePlayerSuicide(client);
-    }
-    bool retired = GetClientOfUserId(userid) != client || !IsClientInGame(client) || !IsPlayerAlive(client);
-    if (retired && releaseSlot && GetClientOfUserId(userid) == client && IsClientInGame(client)
-        && IsFakeClient(client) && !IsClientInKickQueue(client) && !TR_BaitRockHasDeferredKick(userid))
-    {
-        RequestFrame(TR_KickRetiredTankFrame, userid);
-    }
-    return retired;
-}
-
-public void TR_ReleaseDeadTankSlot(any userid)
-{
-    if (!TR_FeatureEnabled() || g_bRoundEnded || TR_BaitRockHasDeferredKick(userid)) return;
-    if (!TR_FastSlotReclaimActive())
-    {
-        if (!TR_ManagedCapacityActive() || !g_bSessionReady || TC_ManagedMode()
-            || GetClientCount(false) < MaxClients - TR_ReservedTankSlots()) return;
-    }
-    int client = GetClientOfUserId(userid);
-    if (client > 0 && IsClientInGame(client) && IsFakeClient(client) && !IsPlayerAlive(client)
-        && GetClientTeam(client) == 3 && GetEntProp(client, Prop_Send, "m_zombieClass") == 8
-        && !IsClientInKickQueue(client))
-    {
-        KickClient(client, "Tank Run: releasing an occupied slot after Tank death");
-    }
+    if (GetClientFromSerial(serial) != client || GetClientOfUserId(userid) != client) return true;
+    if (life == g_RockClientLife[client]) g_ForceRetirement[client] = false;
+    return !IsClientInGame(client) || !IsPlayerAlive(client);
 }
 
 int TR_KillAllTanks(const char[] source)
 {
+    TR_EndBatch("clear");
+    g_bFrontReplacement = false;
     g_bFrontReplacement = false;
     int killed = TC_GetLiveReplicas();
     TC_ClearReplicas();
@@ -1186,12 +1197,77 @@ int TR_KillAllTanks(const char[] source)
 }
 
 // 伤害倍率：只作用于 AI Tank（受伤与拳击伤害）
+// The same SDKHooks entry handles existing and new clients. Never cache team,
+// thrower slot or team membership across events. Only live handles identify a rock.
+void TR_AttachDamage(int client)
+{
+    if (client < 1 || client > MaxClients || client > MAXPLAYERS || !IsClientInGame(client)) return;
+    SDKUnhook(client, SDKHook_OnTakeDamage, TR_OnTakeDamage);
+    SDKUnhook(client, SDKHook_OnTakeDamagePost, TR_OnTakeDamagePost);
+    if (!SDKHookEx(client, SDKHook_OnTakeDamage, TR_OnTakeDamage)
+        || !SDKHookEx(client, SDKHook_OnTakeDamagePost, TR_OnTakeDamagePost))
+        SetFailState("Tank Run requires SDKHooks player damage hooks on every client");
+}
+
+bool TR_InfectedPeer(int client)
+{
+    return client >= 1 && client <= MaxClients && client <= MAXPLAYERS
+        && IsClientInGame(client) && GetClientTeam(client) == 3;
+}
+
+bool TR_BlockInfectedPeer(int victim, int attacker, int inflictor, int weapon)
+{
+    if (!TR251_Ready() || !TR_InfectedPeer(victim)
+        || attacker == victim || !TR_FeatureEnabled() || !g_cvInfectedGuard.BoolValue
+        || g_bMapEnding || FindConVar("nff_enable") != null) return false;
+    char mode[64];
+    TR_GetMode(mode, sizeof(mode));
+    if (!StrEqual(mode, "tankrun", false)) return false;
+    int rock = TR_BaitRockIsTankRockEntity(inflictor) ? inflictor
+        : (TR_BaitRockIsTankRockEntity(weapon) ? weapon
+        : (TR_BaitRockIsTankRockEntity(attacker) ? attacker : -1));
+    int source = attacker;
+    if (rock > MaxClients)
+    {
+        int thrower = TR_BaitRockGetThrower(rock);
+        // A contradictory client, self-hit or retired owner is not proof.
+        if (thrower == victim) return false;
+        if (attacker > 0 && attacker <= MaxClients)
+        {
+            if (thrower > 0 && thrower != attacker) return false;
+        }
+        else source = thrower;
+    }
+    if (source == victim || !TR_InfectedPeer(source)) return false;
+    g_InfectedBlocked++;
+    if (rock > MaxClients) g_InfectedRockBlocked++;
+    if (TR_Tracing())
+        TR_TraceEvent("infected_block src=%d uid=%d dst=%d victim_uid=%d rock=%d blocks=%d rocks=%d",
+            source, GetClientUserId(source), victim, GetClientUserId(victim), rock, g_InfectedBlocked, g_InfectedRockBlocked);
+    return true;
+}
+
 public Action TR_OnTakeDamage(int victim, int &attacker, int &inflictor, float &damage,
     int &damagetype, int &weapon, float damageForce[3], float damagePosition[3], int damagecustom)
 {
+    // A handled hit has no matching engine Post. Do not push bait state for it.
+    if (damage > 0.0 && TR_BlockInfectedPeer(victim, attacker, inflictor, weapon))
+    {
+        damage = 0.0;
+        return Plugin_Handled;
+    }
     TR_BaitRockOnTakeDamagePre(victim, inflictor, weapon);
     if (!TR_FeatureEnabled() || damage <= 0.0)
     {
+        return Plugin_Continue;
+    }
+
+    // A confirmed rock remains an engine hit even after thrower loss,
+    // reassignment or bait settlement. Never scale it as a tank_claw.
+    if (TR_BaitRockIsTankRockEntity(inflictor) || TR_BaitRockIsTankRockEntity(weapon))
+    {
+        TR_TraceEvent("原石伤害 Pre victim=%d attacker=%d inflictor=%d weapon=%d damage=%.2f",
+            victim, attacker, inflictor, weapon, damage);
         return Plugin_Continue;
     }
 
@@ -1281,8 +1357,11 @@ public Action TR_OnTakeDamage(int victim, int &attacker, int &inflictor, float &
 public void TR_OnTakeDamagePost(int victim, int attacker, int inflictor, float damage,
     int damagetype, int weapon, const float damageForce[3], const float damagePosition[3])
 {
-    #pragma unused attacker, damage, damagetype, damageForce, damagePosition
-    TR_BaitRockOnTakeDamagePost(victim, inflictor, weapon);
+    #pragma unused damagetype, damageForce, damagePosition
+    if (TR_Tracing() && (TR_BaitRockIsTankRockEntity(inflictor) || TR_BaitRockIsTankRockEntity(weapon)))
+        TR_TraceEvent("原石伤害 Post victim=%d attacker=%d inflictor=%d weapon=%d damage=%.2f",
+            victim, attacker, inflictor, weapon, damage);
+    TR_BaitRockOnTakeDamagePost(victim, inflictor, weapon, damage);
 }
 
 // ---------------------------------------------------------------- 自动生成
@@ -1301,7 +1380,14 @@ int TR_FindBirthOrderedTank(bool newest)
 
 void TR_ResetFrontCycle()
 {
+    TR_EndBatch("reset");
+    g_BatchBudget = g_BatchAccepted = g_BatchSent = 0;
+    g_BatchLastTick = -1;
+    g_ExitSerial = 0;
+    g_PendingSerial = 0;
+    TR_ResetLeadSight();
     g_bHumanLeftStart = false;
+    g_PendingTankUid = 0;
     g_bFrontPhaseOpen = false;
     g_bFrontReplacement = false;
     g_fNextFrontPhaseProbe = 0.0;
@@ -1310,14 +1396,24 @@ void TR_ResetFrontCycle()
 
 bool TR_HumanHasLeftStart()
 {
-    if (g_bHumanLeftStart) return true;
+    if (TR_NativeGate() || !TR_HasLeader())
+    {
+        g_bHumanLeftStart = false;
+        g_ExitSerial = 0;
+        return false;
+    }
+#if !defined TR_LAB_244
+    if (!HS_IsActive()) return false;
+#endif
+    if (g_bHumanLeftStart && TR_LeadEligible(GetClientFromSerial(g_ExitSerial))) return true;
+    g_bHumanLeftStart = false;
     if (GetFeatureStatus(FeatureType_Native, "L4D_HasAnySurvivorLeftSafeArea") != FeatureStatus_Available
         || GetFeatureStatus(FeatureType_Native, "L4D_IsPositionInFirstCheckpoint") != FeatureStatus_Available
         || !L4D_HasAnySurvivorLeftSafeArea()) return false;
 
     for (int client = 1; client <= MaxClients; client++)
     {
-        if (!TR_IsSurvivor(client) || IsFakeClient(client)) continue;
+        if (!TR_LeadEligible(client)) continue;
         float pos[3];
         GetClientAbsOrigin(client, pos);
         if (L4D_IsPositionInFirstCheckpoint(pos)
@@ -1327,8 +1423,11 @@ bool TR_HumanHasLeftStart()
         Format(code, sizeof(code), "local p = GetPlayerFromUserID(%d); Convars.SetValue(\"%s\", p && ResponseCriteria.GetValue(p, \"instartarea\") == \"0\" ? \"OUT\" : \"WAIT\");",
             GetClientUserId(client), TR_BRIDGE);
         if (!TR_RunVScript(code, result, sizeof(result)) || !StrEqual(result, "OUT")) continue;
+        g_ExitSerial = GetClientSerial(client);
         g_bHumanLeftStart = true;
-        TR_Log("统一生成解锁：真人已离开起始安全区 userid=%d", GetClientUserId(client));
+        TR_Audit("event=f49_exit map=%d epoch=%d tick=%d slot=%d serial=%d auto=%d live=%d",
+            g_NativeMapEpoch, TR49_RoundId(), GetGameTickCount(), client, g_ExitSerial, g_cvAutoSpawn.BoolValue, g_cvAutoLimit.IntValue);
+        TR_Log("统一生成解锁：领跑者已离开起始安全区 userid=%d", GetClientUserId(client));
         return true;
     }
     return false;
@@ -1336,7 +1435,7 @@ bool TR_HumanHasLeftStart()
 
 bool TR_ManagedCapacityActive()
 {
-    return TR_FeatureEnabled() && TR_IsTankRunMode();
+    return !g_TCConflict && TR_FeatureEnabled() && TR_IsTankRunMode();
 }
 
 int TR_FrontTankCount()
@@ -1344,50 +1443,187 @@ int TR_FrontTankCount()
     return TR_CountTanks(false) + TC_GetLiveReplicas();
 }
 
+// 0 asks for as much as this instance can supply. The script must always
+// see a positive number: cm_TankLimit=0 is a separate mode-level pause.
+int TR_FrontGoal()
+{
+    int target = g_cvAutoLimit.IntValue;
+    if (target > 0) return target;
+    return MaxClients + (TC_ManagedMode() ? TR_REPLICA_SLOTS : 0);
+}
+
+// World and all player indices are unavailable to new props, even while
+// a client is disconnected. Count actual free network indices, not logical
+// actors or the highest entity ever allocated. Stop early for admissions.
+int TR_FreeEdicts(int needed = 0)
+{
+    int max = GetMaxEntities();
+    if (max > TR_EDICT_SPACE) max = TR_EDICT_SPACE;
+    if (needed > 0)
+    {
+        // Cheap conservative test in the common case. Even charging every
+        // occupied index again for the world and client range leaves room.
+        int count = GetEntityCount();
+        if (count > 0 && max - count - MaxClients - 1 >= needed) return needed;
+    }
+    int free;
+    for (int i = max - 1; i > MaxClients; i--)
+    {
+        if (IsValidEdict(i)) continue;
+        free++;
+        if (needed > 0 && free >= needed) break;
+    }
+    return free;
+}
+
+bool TR_EdictRoom(int extra, int actors)
+{
+    int need = TR_EDICT_RESERVE + actors * TR_ROCK_EDICTS + extra;
+    return TR_FreeEdicts(need) >= need;
+}
+
+bool TR_AdmitTank(bool replica)
+{
+    int bodies = TR_FrontTankCount();
+    int cost = replica ? TR_REPLICA_EDICTS : TR_NATIVE_EDICTS;
+    if (!TR_EdictRoom(cost, bodies + 1)) return false;
+    // A different build may use fewer followers, but the shared tables
+    // must still be able to represent every actor.
+    return !replica || TC_GetLiveReplicas() < TR_REPLICA_SLOTS;
+}
+
+void TR_CapacityReport(int client)
+{
+    TR_ReportNativeGate(client);
+    int nativeTanks = TR_CountTanks(false);
+    int replicas = TC_GetLiveReplicas();
+    int free = TR_FreeEdicts();
+    int networkMax = GetMaxEntities();
+    if (networkMax > TR_EDICT_SPACE) networkMax = TR_EDICT_SPACE;
+    ReplyToCommand(client, "[TankCapacity] engine_edicts=%d limit=%d used_nonplayer=%d free_nonplayer=%d next_native_need=%d",
+        GetEntityCount(), networkMax, networkMax - MaxClients - 1 - free, free,
+        TR_EDICT_RESERVE + (nativeTanks + replicas + 1) * TR_ROCK_EDICTS + TR_NATIVE_EDICTS);
+    int budget = free - TR_EDICT_RESERVE - (nativeTanks + replicas) * TR_ROCK_EDICTS;
+    int requested = g_cvAutoLimit.IntValue;
+    bool pending = TR_NativePending();
+    int toFill = TR_FrontEffectiveLimit() - nativeTanks - replicas;
+    if (toFill < 0 || !TR_ManagedCapacityActive() || pending || g_TCSpawning || g_bFrontSpawnOwned) toFill = 0;
+    int nativeRoom = g_bLeft4D && GetFeatureStatus(FeatureType_Native, "L4D2_SpawnTank") == FeatureStatus_Available
+        ? TR_FreeNativeSlots() : 0;
+    int remaining = budget > 0 ? budget : 0;
+    int nativeEst = remaining / (TR_NATIVE_EDICTS + TR_ROCK_EDICTS);
+    if (nativeEst > nativeRoom) nativeEst = nativeRoom;
+    if (nativeEst > toFill) nativeEst = toFill;
+    remaining -= nativeEst * (TR_NATIVE_EDICTS + TR_ROCK_EDICTS);
+    int repEst = TC_Enabled() ? remaining / (TR_REPLICA_EDICTS + TR_ROCK_EDICTS) : 0;
+    if (repEst > TR_REPLICA_SLOTS - replicas) repEst = TR_REPLICA_SLOTS - replicas;
+    if (repEst > toFill - nativeEst) repEst = toFill - nativeEst;
+    int next = 0;
+    if (toFill > 0)
+    {
+        if (nativeRoom > 0) next = TR_NATIVE_EDICTS + TR_ROCK_EDICTS;
+        else if (TC_Enabled() && replicas < TR_REPLICA_SLOTS) next = TR_REPLICA_EDICTS + TR_ROCK_EDICTS;
+    }
+    ReplyToCommand(client, "[TankCapacity] estimate_add_native=%d estimate_add_actors=%d seats=%d slots=%d/%d pending=%d",
+        nativeEst, repEst, HS_GetSeatLimit(), GetClientCount(false), MaxClients, pending);
+    HS_ReportSeatPlan(client);
+    ReplyToCommand(client, "[TankCapacity] target=%d (0=auto) players=%d (-1=legacy 0=auto) native=%d actors=%d total=%d",
+        requested, g_cvPlayerLimit.IntValue, nativeTanks, replicas, nativeTanks + replicas);
+    ReplyToCommand(client, "[TankCapacity] free_edicts=%d reserve=%d rock_budget=%d remaining=%d next_cost=%d",
+        free, TR_EDICT_RESERVE, (nativeTanks + replicas) * TR_ROCK_EDICTS, budget, next);
+}
+
 int TR_ReservedTankSlots()
 {
-    ConVar humanSeats = FindConVar("tankrun_human_seats");
-    return humanSeats != null && humanSeats.BoolValue ? 1 : 0;
+    return HS_ReserveForPlayers();
+}
+
+int TR_FreeNativeSlots()
+{
+    int free = MaxClients - GetClientCount(false) - TR_ReservedTankSlots();
+    if (free <= 0 || !TR_NativeRosterReady()) return 0;
+    return free;
+}
+
+bool TR_NativeRosterReady()
+{
+    if (TR_NativeGate()) return false;
+    {
+        int connected;
+        for (int i = 1; i <= MaxClients; i++)
+        {
+            if (!IsClientConnected(i)) continue;
+            connected++;
+            if (!TR_ClientIdentity(i)) return false;
+        }
+        if (connected != GetClientCount(false)) return false;
+    }
+    return true;
 }
 
 int TR_NativeTankLimit(int nativeTanks)
 {
-    // Occupied slots include connecting clients and dead bots until their disconnect is processed.
-    int dyingReclaimable = TR_FastSlotReclaimActive() ? TR_CountDyingAiTankSlots(true) : 0;
-    int physical = nativeTanks + MaxClients - GetClientCount(false) + dyingReclaimable - TR_ReservedTankSlots();
-    if (physical <= 0) return 0;
-    int configured = g_cvAutoLimit.IntValue;
+    // Dead and queued clients remain occupied. Never reduce the live target
+    // just because a connecting client temporarily consumes the handoff.
+    int physical = nativeTanks + TR_FreeNativeSlots();
+    int configured = TR_FrontGoal();
     return physical < configured ? physical : configured;
 }
 
 int TR_FrontEffectiveLimit()
 {
-    return TC_ManagedMode() ? g_cvAutoLimit.IntValue : TR_NativeTankLimit(TR_CountTanks(false));
+    if (TR_NativeGate()) return 0;
+    return TC_ManagedMode() ? TR_FrontGoal() : TR_NativeTankLimit(TR_CountTanks(false));
 }
 
 public Action L4D_OnSpawnTank(const float pos[3], const float ang[3])
 {
     if (!TR_ManagedCapacityActive()) return Plugin_Continue;
-    if (g_bFrontSpawnOwned && !g_bRoundEnded && g_bHumanLeftStart
-        && TR_FrontTankCount() < TR_FrontEffectiveLimit()) return Plugin_Continue;
-    return Plugin_Handled;
+    if (!g_bFrontSpawnOwned || g_ForwardSeen || !TR_HasLeader()) return Plugin_Handled;
+    g_ForwardSeen = true;
+    if (!TR_FreeNativeSlots() || !TR_AdmitTank(false) || g_bRoundEnded || !g_bHumanLeftStart
+        || TR_FrontTankCount() >= TR_FrontEffectiveLimit()) return Plugin_Handled;
+
+    // A forward can supply a different point. Do not trace an unchanged
+    // synchronous request twice unless the active rule became stricter.
+    if (pos[0] != g_FrontRequestPoint[0] || pos[1] != g_FrontRequestPoint[1] || pos[2] != g_FrontRequestPoint[2]
+        || (!g_FrontRequestCovered && TR_LeadSpawnNeedsCover()))
+    {
+        float check[3], angles[3];
+        check = pos;
+        char reason[192];
+        if (!TR_FindLeadTankSpawn(check, angles, reason, sizeof(reason), true)) return Plugin_Handled;
+    }
+    return Plugin_Continue;
 }
 
-int TR_SpawnFrontAt(const float pos[3], const float ang[3], int requester, char[] message, int msglen)
+bool TR_FrontRequestReady(bool automatic)
 {
-    if (TR_LeadSpawnNeedsCover() && !TR_IsLeadSpawnHidden(pos))
+    return TR_IsMapRunning() && TR_ManagedCapacityActive() && !g_bRoundEnded && g_bHumanLeftStart
+        && TR_HasLeader() && !g_bFrontSpawnOwned && !TR_NativePending() && (!automatic || (g_bAutoRunning && g_bFrontPhaseOpen))
+        && TR_FrontTankCount() < TR_FrontEffectiveLimit();
+}
+
+int TR_SpawnFrontAt(float pos[3], float ang[3], int requester, char[] message, int msglen, bool automatic = false)
+{
+    if (g_TCSpawning || !TR_FrontRequestReady(automatic))
     {
-        strcopy(message, msglen, "普通档刷点复核失败，等待遮挡位置");
+        strcopy(message, msglen, "阶段或名额变更，取消本次生成");
         return 0;
     }
     int before = TR_FrontTankCount();
     int occupied = GetClientCount(false);
     int reserve = TR_ReservedTankSlots();
-    if (occupied < MaxClients - reserve && g_bLeft4D)
+    if (occupied < MaxClients - reserve && g_bLeft4D
+        && GetFeatureStatus(FeatureType_Native, "L4D2_SpawnTank") == FeatureStatus_Available)
     {
+        // -1 is reserved for a rejected point before entering TR_SpawnAt.
+        // A rejected forward or ambiguous engine result must never be retried.
+        if (!TR_FindLeadTankSpawn(pos, ang, message, msglen, true))
+            return g_BatchRequested && g_LeadSearchEmpty ? -1 : 0;
         int tank = TR_SpawnAt(pos, ang, requester, message, msglen);
         if (tank > 0) return tank;
-        if (TR_FrontTankCount() > before || !TC_ManagedMode()) return 0;
+        if (TR_FrontTankCount() > before || GetClientCount(false) > occupied || !TC_ManagedMode() || !TR_FrontRequestReady(automatic)) return 0;
     }
     else if (!TC_ManagedMode())
     {
@@ -1396,14 +1632,20 @@ int TR_SpawnFrontAt(const float pos[3], const float ang[3], int requester, char[
         else strcopy(message, msglen, "Left4DHooks 的原版生成接口不可用");
         return 0;
     }
-    int replica = TC_TrySpawnManagedAt(pos, ang);
+    if (!TR_AdmitTank(true))
+    {
+        strcopy(message, msglen, "补位实体余量不足，保留现有 Tank。请在聊天输入 !tank3 检查");
+        return 0;
+    }
+    int replica = TC_TrySpawnManagedAt(pos, ang, automatic);
     if (replica > 0)
     {
+        TR_LogSpawnOrigin(replica, pos, true);
         g_iStatSpawns++;
         Format(message, msglen, "已生成补位 Tank 实体 #%d", replica);
         return replica;
     }
-    strcopy(message, msglen, "原版槽位或引擎生成受限，补位实体未生成");
+    strcopy(message, msglen, "补位未生成，请检查阶段、容量及刷点复核");
     return 0;
 }
 
@@ -1428,18 +1670,18 @@ bool TR_CanNativeTankReleaseSlot(int client)
 // 满员轮换递补候选筛选（不引入倒序反转，也不改变手动管理员操作）：
 // 按原配置的最早出生顺序依次检查可释放本路径所需槽位的候选 Tank；
 // 若候选处于投石/等待该石头结算保护，则沿同顺序递补查找下一候选；全部不合格则延迟本轮。
-bool TR_RetireFrontTank(int &userid, bool nativeOnly = false)
+bool TR_RetireFrontTank(int &userid, bool nativeOnly = false, bool replicaOnly = false)
 {
     userid = 0;
 
     // 1) 校验原版 AI Tank 出生顺序完整性（热重载后未知顺序时保守不淘汰）并确认可释放原版客户端槽位
-    bool candIsReplica[MAXPLAYERS + 32];
-    int candId[MAXPLAYERS + 32];
-    int candBirth[MAXPLAYERS + 32];
-    float candTime[MAXPLAYERS + 32];
+    bool candIsReplica[MAXPLAYERS + TR_REPLICA_SLOTS];
+    int candId[MAXPLAYERS + TR_REPLICA_SLOTS];
+    int candBirth[MAXPLAYERS + TR_REPLICA_SLOTS];
+    float candTime[MAXPLAYERS + TR_REPLICA_SLOTS];
     int candCount = 0;
 
-    for (int i = 1; i <= MaxClients; i++)
+    for (int i = 1; !replicaOnly && i <= MaxClients; i++)
     {
         if (!TR_IsAiTank(i))
         {
@@ -1463,9 +1705,9 @@ bool TR_RetireFrontTank(int &userid, bool nativeOnly = false)
     // 2) 若本路径允许淘汰补位 Tank（即并非专程腾原版客户端槽位），纳入存活补位候选
     if (!nativeOnly && TC_ManagedMode())
     {
-        int repSlots[32];
-        int repBirths[32];
-        float repTimes[32];
+        int repSlots[TR_REPLICA_SLOTS];
+        int repBirths[TR_REPLICA_SLOTS];
+        float repTimes[TR_REPLICA_SLOTS];
         int repCount = TC_CollectLiveReplicas(repSlots, repBirths, repTimes, sizeof(repSlots));
         for (int r = 0; r < repCount && candCount < sizeof(candId); r++)
         {
@@ -1482,7 +1724,8 @@ bool TR_RetireFrontTank(int &userid, bool nativeOnly = false)
         return false;
     }
 
-    // 3) 按原配置的“最早出生优先”升序排序（绝不倒序反转）
+    // 空出的客户位能接纳原生 AI 时，优先在正常轮换边界退一个补位。
+    // 同类仍按最早出生优先，所有保护条件照常执行。
     for (int a = 0; a < candCount - 1; a++)
     {
         for (int b = a + 1; b < candCount; b++)
@@ -1564,7 +1807,11 @@ bool TR_RetireFrontTank(int &userid, bool nativeOnly = false)
 void TR_EnsureAutoTimer()
 {
     g_bAutoRunning = g_bSessionReady && TR_ManagedCapacityActive() && g_cvAutoSpawn.BoolValue;
-    if (!g_bAutoRunning) g_bFrontReplacement = false;
+    if (!g_bAutoRunning)
+    {
+        g_bFrontReplacement = false;
+        if (g_BatchAuto) TR_EndBatch("auto-off");
+    }
 }
 
 void TR_PollFrontPhase()
@@ -1573,12 +1820,17 @@ void TR_PollFrontPhase()
     float now = GetGameTime();
     if (now < g_fNextFrontPhaseProbe) return;
     g_fNextFrontPhaseProbe = now + (g_bFrontPhaseOpen ? 0.5 : 0.25);
-    if (!TR_HumanHasLeftStart()) return;
+    if (!TR_HumanHasLeftStart())
+    {
+        g_bFrontPhaseOpen = false;
+        g_bFrontReplacement = false;
+        return;
+    }
     bool open = TR_VScriptReadFrontPhase();
     if (open && !g_bFrontPhaseOpen)
     {
         g_fAutoSpawnNext = now;
-        TR_Log("统一生成启动：间隔 %.2f 秒，目标 %d，当前有效上限 %d，槽位 %d/%d，补位 %s",
+        TR_Log("统一生成启动：间隔 %.2f 秒，目标 %d（0 按余量），调度数量门 %d，槽位 %d/%d，补位 %s",
             g_cvAutoInterval.FloatValue, g_cvAutoLimit.IntValue, TR_FrontEffectiveLimit(), GetClientCount(false), MaxClients,
             TC_ManagedMode() ? "开" : "关");
     }
@@ -1588,25 +1840,24 @@ void TR_PollFrontPhase()
 
 void TR_ProcessTankReplacement()
 {
+    if (!TR_HumanHasLeftStart() || !TR_NativeRosterReady())
+    {
+        g_bFrontReplacement = false;
+        return;
+    }
     if (GetGameTickCount() == g_iReplacementTick) return;
     float now = GetGameTime();
     if (now < g_fReplacementRetry) return;
-    TR_ReclaimDyingAiTankSlots();
     float elapsed = now - g_fReplacementStarted;
-    float timeout = TR_FastSlotReclaimActive() ? 2.0 : 6.5;
-    if (!TC_ManagedMode() && TR_BaitRockHasAnyDeferredKickSlot() && timeout < 5.5)
-    {
-        timeout = 5.5;
-    }
+    float timeout = TR_FastSlotReclaimActive() ? 5.5 : 6.5;
     if (elapsed >= timeout)
     {
         g_bFrontReplacement = false;
         TR_Log("前线补位超时：旧 userid=%d，槽位 %d/%d（限时 %.1f 秒）", g_iReplacementUserId, GetClientCount(false), MaxClients, timeout);
         return;
     }
-    if (GetClientCount(false) >= MaxClients - TR_ReservedTankSlots()
-        && ((g_iReplacementUserId != 0 && GetClientOfUserId(g_iReplacementUserId) != 0)
-            || (!TC_ManagedMode() && TR_BaitRockHasAnyDeferredKickSlot()))) return;
+    if (!TR_FreeNativeSlots() && (!TC_ManagedMode()
+        || (g_iReplacementUserId && GetClientOfUserId(g_iReplacementUserId)))) return;
     if (TR_FrontTankCount() >= TR_FrontEffectiveLimit())
     {
         g_bFrontReplacement = false;
@@ -1622,7 +1873,7 @@ void TR_ProcessTankReplacement()
     char site[192], message[192];
     if ((TR_FindLeadTankSpawn(g_fReplacementPos, g_fReplacementAngles, site, sizeof(site), true)
         || TR_FindLeadTankSpawn(g_fReplacementPos, g_fReplacementAngles, site, sizeof(site)))
-        && TR_SpawnFrontAt(g_fReplacementPos, g_fReplacementAngles, 0, message, sizeof(message)) > 0)
+        && TR_SpawnFrontAt(g_fReplacementPos, g_fReplacementAngles, 0, message, sizeof(message), true) > 0)
     {
         g_bFrontReplacement = false;
         TR_Log("满员轮换补位：旧 userid=%d，%.0fms，%s；%s", g_iReplacementUserId, elapsed * 1000.0, site, message);
@@ -1637,14 +1888,41 @@ void TR_AutoSpawnThink()
     float interval = g_cvAutoInterval.FloatValue;
     if (!(interval > 0.0 && interval <= TR_NUMERIC_MAX)) return;
     g_fAutoSpawnNext = now + interval;
+    if (!TR_NativeRosterReady() || !TR_HumanHasLeftStart() || TR_NativePending() || !g_bAutoRunning || !g_bFrontPhaseOpen
+        || g_bRoundEnded || !TR_IsMapRunning() || !TR_ManagedCapacityActive() || !TR_BatchSize())
+    {
+        TR_Log("native_batch requested=%d confirmed=0 stop=guard gate=%d", TR_BatchSize(), TR_NativeGate());
+        return;
+    }
     if (!TR_VScriptReadFrontPhase())
     {
+        TR_Log("native_batch requested=%d confirmed=0 stop=script", TR_BatchSize());
         g_bFrontPhaseOpen = false;
         return;
     }
 
     int count = TR_FrontTankCount();
     int limit = TR_FrontEffectiveLimit();
+    if (!TR_FreeNativeSlots() && (TR_CountDyingAiTankSlots() || TC_QueuedClients()))
+    {
+        // Wait for disconnect before rotating another live bot or filling
+        // the transient gap with a replica.
+        g_fAutoSpawnNext = now + 0.15;
+        return;
+    }
+    // Explicit seat plans take priority on a busy server. Wait for a real
+    // disconnect before requesting another slot. Never retire human clients.
+    if (g_cvPlayerLimit != null && g_cvPlayerLimit.IntValue >= 0
+        && GetClientCount(false) + TR_ReservedTankSlots() > MaxClients)
+    {
+        if (HS_HandoffInProgress()) return;
+        int retiredUser;
+        if (g_cvRotateOldest.BoolValue && TR_RetireFrontTank(retiredUser, true))
+        {
+            TR_Log("预留真人席位：等待旧 AI userid=%d 实际断线", retiredUser);
+            return;
+        }
+    }
     if (count > limit)
     {
         int retiredUser;
@@ -1653,40 +1931,30 @@ void TR_AutoSpawnThink()
         return;
     }
     if (limit <= 0) return;
+    if (count == limit && !TC_ManagedMode() && GetClientCount(false) > MaxClients - TR_ReservedTankSlots())
+        return; // retiring one bot would only restore the handoff, not create a replacement slot
 
+    bool haveSpawn = g_bLeft4D && GetFeatureStatus(FeatureType_Native, "L4D2_SpawnTank") == FeatureStatus_Available;
+    if (!haveSpawn && !TC_ManagedMode()) return;
+    char message[192];
+    if (count < limit)
+    {
+        TR_StartBatch(0, true, message, sizeof(message));
+        return;
+    }
+    // A full non-rotating roster is an idle state, not a new failed batch.
+    if (!g_cvRotateOldest.BoolValue || !TR_EdictRoom(0, count)) return;
     float pos[3], ang[3];
-    char site[192], message[192];
+    char site[192];
     if (!TR_FindLeadTankSpawn(pos, ang, site, sizeof(site)))
     {
         TR_Log("前线生成等待：%s", site);
         return;
     }
-    if (count < limit)
-    {
-        if (GetClientCount(false) >= MaxClients - TR_ReservedTankSlots() && !TC_ManagedMode())
-        {
-            TR_ReclaimDyingAiTankSlots();
-            if (GetClientCount(false) >= MaxClients - TR_ReservedTankSlots() && TR_BaitRockHasAnyDeferredKickSlot())
-            {
-                g_fAutoSpawnNext = now + 0.15;
-                TR_LogEvent("前线生成短暂挂起：等待骗饼处死死亡 Tank 原石落地释放槽位（在场=%d/%d 槽位=%d/%d）",
-                    count, limit, GetClientCount(false), MaxClients);
-                return;
-            }
-        }
-        int tank = TR_SpawnFrontAt(pos, ang, 0, message, sizeof(message));
-        TR_Log("前线生成：%s；%s", site, message);
-        if (tank > 0 && g_cvAutoDouble.BoolValue && TR_FrontTankCount() < TR_FrontEffectiveLimit()
-            && TR_FindLeadTankSpawn(pos, ang, site, sizeof(site)))
-        {
-            TR_SpawnFrontAt(pos, ang, 0, message, sizeof(message));
-            TR_Log("前线生成（双 Tank）：%s；%s", site, message);
-        }
-        if (tank > 0 || GetClientCount(false) < MaxClients - TR_ReservedTankSlots()) return;
-    }
 
     // Select a viable front position before retiring anyone.
-    if (!g_cvRotateOldest.BoolValue || !TR_RetireFrontTank(g_iReplacementUserId, count < limit)) return;
+    if (!g_cvRotateOldest.BoolValue || count != TR_FrontTankCount() || limit != TR_FrontEffectiveLimit()
+        || !TR_RetireFrontTank(g_iReplacementUserId, true)) return;
     TR_Log("满员轮换：旧 userid=%d，在场=%d/%d；%s", g_iReplacementUserId, count, limit, site);
     g_bFrontReplacement = true;
     g_iReplacementTick = GetGameTickCount();
@@ -1698,10 +1966,17 @@ void TR_AutoSpawnThink()
 
 public void OnGameFrame()
 {
+    if (!TR251_HasMap()) return;
     TR_BaitRockFrame();
     TC_RunGameFrame();
     TR_Glow_SyncAllNativeTanks();
-    if (!g_bAutoRunning || !g_bFrontPhaseOpen || g_bRoundEnded) return;
+    if (g_BatchRequested)
+    {
+        char message[192];
+        TR_BatchStep(message, sizeof(message));
+        return;
+    }
+    if (!g_bAutoRunning || !g_bFrontPhaseOpen || g_bRoundEnded || GetGameTickCount() == g_BatchLastTick) return;
     if (g_bFrontReplacement) TR_ProcessTankReplacement();
     else if (GetGameTime() >= g_fAutoSpawnNext) TR_AutoSpawnThink();
 }
@@ -1710,11 +1985,13 @@ void TR_RestoreScriptThink()
 {
     if ((g_bScriptThinkDisabled || g_iOriginalStockLimit > 0) && TR_IsMapRunning() && TR_IsTankRunMode())
     {
-        TR_VScriptReleaseFrontPhase(g_bScriptThinkDisabled && g_bFrontPhaseOpen && !g_bRoundEnded);
+        TR_VScriptReleaseFrontPhase(g_bScriptThinkDisabled && !g_bRoundEnded);
     }
     g_bScriptThinkDisabled = false;
     g_iOriginalStockLimit = 0;
     g_iLastManagedStockLimit = 0;
+    g_LastInterval = 0.0;
+    g_OriginalInterval = 0.0;
     g_bFrontPhaseOpen = false;
 }
 

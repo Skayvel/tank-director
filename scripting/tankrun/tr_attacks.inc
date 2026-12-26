@@ -53,6 +53,7 @@ void TR_ClearRockMotion(int tank)
     g_RockMotion[tank] = reset;
     if (tank >= 1 && tank <= MaxClients)
     {
+        TR_ForgetThrow(tank);
         TR_EnsureRockPostThinkHook(tank);
         TR_ClearQuickFirstRockState(tank);
         g_fTankPendingActivation[tank] = 0.0;
@@ -67,7 +68,10 @@ bool TR_InRockPhase(int tank, float now)
 
 int TR_ClawMask(int tank, float now)
 {
-    return g_cvClawTypes[TR_InRockPhase(tank, now) ? 1 : 0].IntValue;
+    bool rock = TR_InRockPhase(tank, now);
+    int mask = g_cvClawTypes[rock ? 1 : 0].IntValue;
+    if (!rock && mask == TR_CLAW_ALL && TR_ProfileActive(tank) == TRP_MELEE) return 1;
+    return mask;
 }
 
 bool TR_ClawWithinRange(int tank, int survivor, float range)
@@ -194,7 +198,7 @@ void TR_LockRockView(int tank, const float angles[3])
     if (g_RockMotion[tank].locked) return;
     g_RockMotion[tank].view = angles;
     g_RockMotion[tank].locked = true;
-    TR_LogEvent("投石视角锁定：Tank#%d 模式=%d 俯仰=%.2f 朝向=%.2f", tank,
+    TR_TraceEvent("投石视角锁定：Tank#%d 模式=%d 俯仰=%.2f 朝向=%.2f", tank,
         g_RockMotion[tank].viewMode, angles[0], angles[1]);
 }
 
@@ -233,13 +237,13 @@ public Action L4D2_OnSelectTankAttack(int client, int &sequence)
         int selected = TR_SelectAllowedAttack(TR_ClawMask(client, GetGameTime()), type, sizeof(TR_ClawSequences));
         if (selected == type) return Plugin_Continue;
         sequence = TR_ClawSequences[selected];
-        TR_LogEvent("拳种改选：Tank#%d 原版=%d 实际=%d", client, TR_ClawSequences[type], sequence);
+        TR_TraceEvent("拳种改选：Tank#%d 原版=%d 实际=%d", client, TR_ClawSequences[type], sequence);
         return Plugin_Handled;
     }
 
     if (TR_FindAttackType(TR_GroundPoundSequences, sizeof(TR_GroundPoundSequences), sequence) >= 0)
     {
-        TR_LogEvent("砸地拳放行：Tank#%d 保留原版砸地序列=%d", client, sequence);
+        TR_TraceEvent("砸地拳放行：Tank#%d 保留原版砸地序列=%d", client, sequence);
         return Plugin_Continue;
     }
 
@@ -256,7 +260,7 @@ public Action L4D2_OnSelectTankAttack(int client, int &sequence)
         g_RockMotion[client].viewMode = g_cvRockNoTurn.BoolValue ? TR_VIEW_BEFORE : g_cvRockView[selected].IntValue;
         if (g_RockMotion[client].windupUntil > GetGameTime() && g_RockMotion[client].viewMode == TR_VIEW_BEFORE)
             TR_LockRockView(client, g_RockMotion[client].before);
-        TR_LogEvent("投石选型：Tank#%d 原版=%d 实际=%d 锁定模式=%d", client,
+        TR_TraceEvent("投石选型：Tank#%d 原版=%d 实际=%d 锁定模式=%d", client,
             TR_RockSequences[type], TR_RockSequences[selected], g_RockMotion[client].viewMode);
     }
     if (g_cvRockTypes.IntValue == TR_ROCK_ALL) return Plugin_Continue;
@@ -275,6 +279,7 @@ float TR_ViewDelta(float target, float current)
 
 void TR_EndRockWindup(int tank, float now, const char[] reason, bool released = false)
 {
+    if (!released) TR_PairCancelNative(tank);
     bool hadActive = g_RockMotion[tank].windupUntil > 0.0 || g_fTankPendingActivation[tank] > 0.0
         || g_RockMotion[tank].activating || g_RockMotion[tank].animationRequested;
     if (!hadActive && !g_RockMotion[tank].locked) return;
@@ -298,7 +303,7 @@ void TR_EndRockWindup(int tank, float now, const char[] reason, bool released = 
     }
     TR_BaitRockCancelWindup(tank);
     TR_Glow_EndNativeThrow(tank);
-    TR_LogEvent("投石阶段结束起手：Tank#%d 原因=%s 已离手=%d 恢复=%.2f 锁定=%d 俯仰=%.2f 朝向=%.2f", tank, reason,
+    TR_TraceEvent("投石阶段结束起手：Tank#%d 原因=%s 已离手=%d 恢复=%.2f 锁定=%d 俯仰=%.2f 朝向=%.2f", tank, reason,
         released ? 1 : 0, released ? g_cvRockRecovery.FloatValue : 0.0,
         g_RockMotion[tank].locked, g_RockMotion[tank].view[0], g_RockMotion[tank].view[1]);
 }
@@ -337,7 +342,7 @@ void TR_UpdateRockMotion(int tank, float now, const float angles[3])
     }
     if (!g_RockMotion[tank].animationSeen && type != g_RockMotion[tank].type)
     {
-        TR_LogEvent("投石动画读回：Tank#%d 实际序列=%d 允许=%d", tank, sequence, (g_cvRockTypes.IntValue & (1 << type)) != 0);
+        TR_TraceEvent("投石动画读回：Tank#%d 实际序列=%d 允许=%d", tank, sequence, (g_cvRockTypes.IntValue & (1 << type)) != 0);
         if (!g_RockMotion[tank].locked)
         {
             g_RockMotion[tank].type = type;

@@ -1,28 +1,30 @@
 # 64 位兼容层设计
 
+> 历史研究记录。适用范围以文中构建和日期为限，当前版本见[手册](../README.md)。
+
 > ## ⚠ 这是设计，不是实现
 >
-> - 本仓库**没有任何一行** 64 位适配代码。
+> - 尚未实现 64 位运行支持。识别位宽或检查离线文件不代表支持该平台。
 > - 本仓库**没有**做过 64 位逆向，也没有 64 位游戏构建可供验证。
 > - 下文的接口名是**建议命名**，不是已实现的符号；不要引用为 API。
 >
 > 本文的作用：把「将来适配 64 位时要改哪里」收敛到一个明确的边界，避免到时候散落在整个插件里。
 
-相关文档：[32 位基线](32-bit-baseline.md) · [64 位计划](64-bit-plan.md) · [接口稳定性分级](../reference/api/stability.md)
+相关文档：[32 位基线](32-bit-baseline.md) · [64 位计划](64-bit-plan.md) · [接口稳定性分级](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/reference/api/stability.md)
 
 ---
 
 ## 1. 为什么需要这一层
 
-先看事实。当前插件对原生地址的依赖**只有一处**：
+这份早期设计以原生禁拳为例。后续增加的目标观测、骗拳和油桶归因、团灭快进也依赖构建，需要分开设计和验收。
 
 | 依赖 | 位置 | 32 位绑定 |
 |---|---|---|
-| `TankRun::CTankClaw::PrimaryAttack` 的 Pre-detour | `scripting/tankrun/tr_rock.inc:27-48` | `gamedata/tankrun_firstrock.txt`，x86 字节签名 + `CallConv_THISCALL` |
+| `TankRun::CTankClaw::PrimaryAttack` 的 Pre-detour | `scripting/tankrun/tr_rock.inc` | `gamedata/tankrun_firstrock.txt`，x86 字节签名 + `CallConv_THISCALL` |
 
-其余部分都不碰地址：
+下表列出可借助公开接口完成的工作。
 
-| 机制 | 为什么与架构无关 |
+| 机制 | 接口或实现 |
 |---|---|
 | 生成 / 选位 | 走 Left4DHooks native 与 SourceMod NAV 封装 |
 | 投石 / 拳击事件 | 走 Left4DHooks forward |
@@ -31,7 +33,7 @@
 | 脚本字段 | 走实体 + `RunScriptCode`（VScript） |
 | 菜单、命令、配置、日志 | 纯 SourcePawn 与文本 |
 
-**结论**：64 位适配的真实工作面，就是「这一处 detour + 它的签名」。所以值得为它单独设一层边界。
+首石入口可以单独隔离。其他原生能力见[三份数据文件](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/reference/api/gamedata.md)。
 
 ---
 
@@ -76,13 +78,13 @@
 
 | 现状位置 | 目标位置 |
 |---|---|
-| `tr_rock.inc:27-48` 的安装逻辑 | `TRN_Init` |
+| `tr_rock.inc` 的安装逻辑 | `TRN_Init` |
 | `tr_rock.inc` 的 `TR_DetourFirstRockClaw` 回调 | 留在 `tr_rock.inc`（策略），由 `TRN_*` 决定是否 Hook |
-| `tankdirector_menu.sp:155-160` 的卸载 | `TRN_Shutdown` |
+| `tankdirector_menu.sp` 的卸载 | `TRN_Shutdown` |
 | `g_hFirstRockClawGate` 全局 | 模块私有 |
 | 日志「严格首石拳击入口：…」 | 由 `TRN_Init` 写出，措辞保持不变 |
 
-**这只是一次重构，不改变行为。** 它没有做，因为当前 32 位实现已经稳定，重构本身需要一轮完整的回归验证。
+本节为设计示例，尚未实现。
 
 ---
 
@@ -96,7 +98,7 @@
 | 地址宽度 | 4 字节 | 8 字节 | 模块内使用 `Address` 类型即可，不要在别处用 `int` 存地址 |
 | 结构体偏移 | 见研究报告 | 指针变宽，布局重排 | **不在插件里**——插件用 netprops，偏移由 SourceMod 提供 |
 
-关键点：**插件代码里没有硬编码的结构体偏移**。这是当前架构最大的幸运，也是为什么 64 位适配的工作量主要集中在签名而不是业务逻辑。
+每项依赖均须重新确认地址宽度和布局。不得直接沿用 32 位的结构体偏移或指令模式。
 
 ---
 
@@ -108,7 +110,7 @@
 | 2 | 无 gamedata 时插件能加载并降级 | 删除 `gamedata` 后启动，检查日志 |
 | 3 | 有 gamedata 时 detour 生效 | 日志显示「已启用原生 CTankClaw::PrimaryAttack 拦截」 |
 | 4 | 卸载插件时 detour 释放 | `OnPluginEnd` 后无残留 Hook |
-| 5 | 行为与重构前一致 | 回归 [验收剧本](../user-guide/validation-playbook.md) 的 S7 / S8 |
+| 5 | 行为与重构前一致 | 回归 [验收剧本](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/user-guide/validation-playbook.md) 的 S7 / S8 |
 | 6 | 严格编译 0 error 0 warning | `tools/build.ps1`（默认 `-E`） |
 
 第 5 条是硬门槛：**没有实服回归，就不算完成**。

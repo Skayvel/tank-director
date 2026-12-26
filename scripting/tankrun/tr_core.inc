@@ -15,9 +15,18 @@
 #include <sdkhooks>
 #include <left4dhooks>
 
-#define TR_VERSION      "2.3.3"
 #define TR_TAG          "[TankRun]"
 #define TR_PARAM_MAX    112
+
+// The same limits govern the spawner, combat, visuals and retirement. One
+// solid hulk currently occupies 1 prop + 20 bone followers. Check this much
+// space before every spawn, then check the actual free indices again.
+#define TR_EDICT_SPACE       2048
+#define TR_REPLICA_EDICTS    21
+#define TR_REPLICA_SLOTS     (TR_EDICT_SPACE / TR_REPLICA_EDICTS)
+#define TR_NATIVE_EDICTS     6
+#define TR_EDICT_RESERVE     256
+#define TR_ROCK_EDICTS       2
 
 #define TR_CLAW_ALL        7
 #define TR_ROCK_ALL        15
@@ -100,6 +109,10 @@ ConVar g_cvEnabled;
 ConVar g_cvPublicReadonly;
 ConVar g_cvDebug;
 ConVar g_cvLogEvents;
+ConVar g_cvTraceEvents;
+ConVar g_cvInfectedGuard;
+int g_InfectedBlocked, g_InfectedRockBlocked;
+int g_PeerHurt, g_SurvivorHurt, g_CounterHurt, g_NativeMapEpoch;
 ConVar g_cvAiOnly;
 ConVar g_cvConflictMode;
 ConVar g_cvDefaultExpert;
@@ -107,9 +120,11 @@ ConVar g_cvDefaultExpert;
 ConVar g_cvAutoSpawn;
 ConVar g_cvAutoInterval;
 ConVar g_cvAutoLimit;
+ConVar g_cvPlayerLimit;
 ConVar g_cvRotateOldest;
 ConVar g_cvFastSlotReclaim;
 ConVar g_cvAutoDouble;
+ConVar g_cvBatch;
 ConVar g_cvSpawnMode;
 ConVar g_cvSpawnVisibility;
 ConVar g_cvSpawnMin;
@@ -158,6 +173,8 @@ ConVar g_cvFastWipe;
 ConVar g_cvWipeDelay;
 
 ConVar g_cvRockTargetGlow;
+ConVar g_cvRockGlow;
+ConVar g_cvRockPairing;
 ConVar g_cvNoFriendlyFire;
 ConVar g_cvNoWaterSlowdown;
 ConVar g_cvDeathsDoor;
@@ -222,6 +239,7 @@ bool  g_bVThink = false;
 bool  g_bScriptThinkDisabled;
 int   g_iOriginalStockLimit;
 int   g_iLastManagedStockLimit;
+float g_OriginalInterval, g_LastInterval;
 int   g_iVTankHealth = 0;
 
 // 累计统计（诊断用）
@@ -244,7 +262,9 @@ void TR_Chat(int client, const char[] fmt, any ...)
     VFormat(buf, sizeof(buf), fmt, 3);
     if (client > 0 && client <= MaxClients && IsClientInGame(client))
     {
-        PrintToChat(client, "%s %s", TR_TAG, buf);
+        char clipped[231];
+        TR_TruncateUtf8(buf, clipped, sizeof(clipped), 230);
+        PrintToChat(client, "%s %s", TR_TAG, clipped);
     }
     else
     {
@@ -258,7 +278,9 @@ void TR_Reply(int client, const char[] fmt, any ...)
     VFormat(buf, sizeof(buf), fmt, 3);
     if (client > 0 && client <= MaxClients && IsClientInGame(client))
     {
-        PrintToChat(client, "%s %s", TR_TAG, buf);
+        char clipped[231];
+        TR_TruncateUtf8(buf, clipped, sizeof(clipped), 230);
+        PrintToChat(client, "%s %s", TR_TAG, clipped);
         return;
     }
     PrintToServer("%s %s", TR_TAG, buf);
@@ -286,9 +308,37 @@ void TR_LogEvent(const char[] fmt, any ...)
     LogToFile(g_sLogPath, "[%.2f] EVENT %s", GetGameTime(), buf);
 }
 
+// Mandatory, sparse engine evidence. Do not fan it out to the server console
+// or mix it with optional combat tracing. No plugin-side queue to lose on map end.
+void TR_Audit(const char[] fmt, any ...)
+{
+    char buf[512];
+    VFormat(buf, sizeof(buf), fmt, 2);
+    LogToFileEx(g_sLogPath, "[%.2f] %s", GetGameTime(), buf);
+}
+
+bool TR_Tracing()
+{
+    return g_cvTraceEvents != null && g_cvTraceEvents.BoolValue;
+}
+
+void TR_TraceEvent(const char[] fmt, any ...)
+{
+    if (!TR_Tracing()) return;
+    char buf[512];
+    VFormat(buf, sizeof(buf), fmt, 2);
+    LogToFileEx(g_sLogPath, "[%.2f] TRACE %s", GetGameTime(), buf);
+}
+
+// Preserve engine activation, target selection and cooldown. Aiming follows rc.4.
+bool TR_StockThrows()
+{
+    return true;
+}
+
 bool TR_FeatureEnabled()
 {
-    return g_cvEnabled != null && g_cvEnabled.BoolValue;
+    return g_cvEnabled != null && g_cvEnabled.BoolValue && TR_IsTankRunMode();
 }
 
 bool TR_IsAdmin(int client)
@@ -297,7 +347,11 @@ bool TR_IsAdmin(int client)
     {
         return false;
     }
-    return CheckCommandAccess(client, "sm_tank", ADMFLAG_CONFIG);
+    #if defined TR_STANDARD
+    if (IsDedicatedServer())
+        return TR_LocalHost(client) && CheckCommandAccess(client, "tankrun_config", ADMFLAG_CONFIG, true);
+#endif
+    return TR_LocalHost(client) && CheckCommandAccess(client, "sm_tank", ADMFLAG_CONFIG);
 }
 
 bool TR_CanOpen(int client)
@@ -307,7 +361,7 @@ bool TR_CanOpen(int client)
         return true;
     }
     // 允许通过配置开放只读菜单，但只读菜单不能执行任何修改。
-    return client > 0 && client <= MaxClients && IsClientInGame(client)
+    return client > 0 && client <= MaxClients && IsClientInGame(client) && !IsFakeClient(client)
         && g_cvPublicReadonly != null && g_cvPublicReadonly.BoolValue;
 }
 
@@ -370,7 +424,7 @@ bool TR_IsTankRunMode()
 {
     char mode[64];
     TR_GetMode(mode, sizeof(mode));
-    return StrContains(mode, "tankrun", false) != -1;
+    return StrEqual(mode, "tankrun", false);
 }
 
 // 地图与实体系统是否真正就绪。
@@ -379,7 +433,7 @@ bool TR_IsTankRunMode()
 // （服务器冷启动、换图期间就是这种情况），所以必须同时检查 worldspawn。
 bool TR_IsMapRunning()
 {
-    if (g_bMapEnding)
+    if (!TR251_HasMap() || g_bMapEnding)
     {
         return false;
     }
@@ -664,7 +718,7 @@ bool TR_ParamRead(int idx, float &value)
         switch (g_iParamVField[idx])
         {
             case TRV_INTERVAL:    { value = g_cvAutoInterval.FloatValue; return true; }
-            case TRV_LIMIT:       { value = g_cvAutoSpawn.BoolValue ? float(g_cvAutoLimit.IntValue) : 0.0; return true; }
+            case TRV_LIMIT:       { value = g_cvAutoSpawn.BoolValue ? float(TR_FrontGoal()) : 0.0; return true; }
             case TRV_DOUBLE:      { value = g_cvAutoDouble.BoolValue ? 1.0 : 0.0; return true; }
             case TRV_TANKHEALTH:  { if (!g_bVValid) return false; value = float(g_iVTankHealth); return true; }
         }
@@ -687,20 +741,12 @@ bool TR_ParamRead(int idx, float &value)
     return true;
 }
 
-float TR_ParamDefault(int idx)
+bool TR_ParamDefault(int idx, float &value)
 {
-    if (idx < 0 || idx >= g_iParamCount)
-    {
-        return 0.0;
-    }
-    ConVar cv = g_ParamCVar[idx];
-    if (cv == null)
-    {
-        return 0.0;
-    }
-    char buf[64];
-    cv.GetDefault(buf, sizeof(buf));
-    return StringToFloat(buf);
+    if (idx < 0 || idx >= g_iParamCount || g_ParamCVar[idx] == null) return false;
+    char buf[128];
+    g_ParamCVar[idx].GetDefault(buf, sizeof(buf));
+    return strlen(buf) < sizeof(buf)-1 && TR_Number(buf, value, g_bParamInt[idx]) && TR_ValidValue(idx, value);
 }
 
 void TR_FormatValue(int idx, char[] buffer, int maxlen)
@@ -731,62 +777,7 @@ void TR_ParamLabelValue(int idx, char[] buffer, int maxlen)
     Format(buffer, maxlen, "%s：%s", g_sParamLabel[idx], value);
 }
 
-// ---------------------------------------------------------------- 原始值持久化
-void TR_SaveOriginals()
-{
-    StringMap map = new StringMap();
-    for (int i = 0; i < g_iParamCount; i++)
-    {
-        if (!g_bParamHasOriginal[i])
-        {
-            continue;
-        }
-        char buf[64];
-        if (g_bParamInt[i])
-        {
-            Format(buf, sizeof(buf), "%d", RoundToNearest(g_fParamOriginal[i]));
-        }
-        else
-        {
-            Format(buf, sizeof(buf), "%.6f", g_fParamOriginal[i]);
-        }
-        map.SetString(g_sParamName[i], buf);
-    }
-    TR_WriteKeyValueFile(g_sOriginalsPath, map);
-    delete map;
-}
-
-void TR_LoadOriginals()
-{
-    StringMap map = new StringMap();
-    if (!TR_ReadKeyValueFile(g_sOriginalsPath, map))
-    {
-        delete map;
-        return;
-    }
-    for (int i = 0; i < g_iParamCount; i++)
-    {
-        char buf[64];
-        if (map.GetString(g_sParamName[i], buf, sizeof(buf)))
-        {
-            g_fParamOriginal[i] = StringToFloat(buf);
-            g_bParamHasOriginal[i] = true;
-        }
-    }
-    delete map;
-}
-
-// 引擎写入前记录初始值；首次接触时记录，之后不覆盖。
-void TR_RecordOriginal(int idx, float current)
-{
-    if (g_bParamHasOriginal[idx])
-    {
-        return;
-    }
-    g_fParamOriginal[idx] = current;
-    g_bParamHasOriginal[idx] = true;
-    TR_SaveOriginals();
-}
+#include "tr_config.inc"
 
 // Format small and large numbers without rounding subsecond settings to zero.
 void TR_FormatNumber(float value, char[] buffer, int maxlen)
@@ -837,6 +828,7 @@ bool TR_ClampValue(int idx, float &value)
         || StrEqual(g_sParamName[idx], "tankrun_spawn_mode")
         || StrEqual(g_sParamName[idx], "tankrun_spawn_visibility")
         || StrEqual(g_sParamName[idx], "tankrun_auto_limit")
+        || StrEqual(g_sParamName[idx], "tankrun_player_limit")
         || g_iParamVField[idx] == TRV_LIMIT
         || StrEqual(g_sParamName[idx], "tankrun_target_mode")
         || StrEqual(g_sParamName[idx], "tankrun_target_fixed")
@@ -853,7 +845,7 @@ bool TR_ClampValue(int idx, float &value)
     if (g_bParamInt[idx] && !fixedRange)
     {
         max = TR_INT_MAX;
-        if (g_iParamVField[idx] == TRV_TANKHEALTH || StrEqual(g_sParamName[idx], "tankrun_firstrock_attempts")) min = 1.0;
+        if (StrEqual(g_sParamName[idx], "tankrun_auto_count") || g_iParamVField[idx] == TRV_TANKHEALTH || StrEqual(g_sParamName[idx], "tankrun_firstrock_attempts")) min = 1.0;
     }
     if (value < min) value = min;
     if (value > max) value = max;
@@ -866,9 +858,17 @@ bool TR_ClampValue(int idx, float &value)
 
 bool TR_ParamWrite(int idx, float value, bool silent = false)
 {
+    return TR_TryWrite(idx, value, silent) == TR_OK;
+}
+
+TR_Result TR_TryWrite(int idx, float value, bool silent = true, int client = 0, bool deathMenu = false)
+{
+    if (idx >= 0 && idx < g_iParamCount && TR_StockThrows()
+        && g_iParamSection[idx] == SEC_ROCK && g_iParamKind[idx] == TRK_ENGINE)
+        return TR_SKIP;
     if (idx < 0 || idx >= g_iParamCount)
     {
-        return false;
+        return TR_FAILED;
     }
     if (!TR_FeatureEnabled())
     {
@@ -876,9 +876,9 @@ bool TR_ParamWrite(int idx, float value, bool silent = false)
         {
             TR_Log("插件已关闭，拒绝写入 %s", g_sParamName[idx]);
         }
-        return false;
+        return TR_FAILED;
     }
-    if (!TR_ClampValue(idx, value)) return false;
+    if (!TR_ValidValue(idx, value)) return TR_FAILED;
 
     if (g_iParamKind[idx] == TRK_VSCRIPT)
     {
@@ -889,21 +889,20 @@ bool TR_ParamWrite(int idx, float value, bool silent = false)
                 : (g_iParamVField[idx] == TRV_DOUBLE ? "tankrun_auto_double" : "tankrun_auto_limit"));
             if (g_iParamVField[idx] == TRV_LIMIT && value == 0.0)
             {
-                g_cvAutoSpawn.SetBool(false);
-                return true;
+                return TR_TryWrite(TR_FindParamByName("tankrun_auto_spawn"), 0.0, silent, client);
             }
-            return TR_ParamWrite(TR_FindParamByName(common), value, silent);
+            return TR_TryWrite(TR_FindParamByName(common), value, silent, client);
         }
-        if (!TR_VScriptSetField(idx, value)) return false;
+        if (!TR_VScriptSetField(idx, value)) return TR_FAILED;
         TR_RememberParam(idx, g_fParamLastWrite[idx]);
-        return true;
+        return TR_OK;
     }
 
     ConVar cv = g_ParamCVar[idx];
     if (cv == null)
     {
         TR_Log("参数 %s 在本构建未注册，无法写入", g_sParamName[idx]);
-        return false;
+        return TR_FAILED;
     }
 
     float current = 0.0;
@@ -922,18 +921,22 @@ bool TR_ParamWrite(int idx, float value, bool silent = false)
             {
                 TR_Chat(0, "参数 %s 检测到外部修改，已拒绝写入（冲突模式=拒绝）", g_sParamName[idx]);
             }
-            return false;
+            return TR_CONFLICT;
         }
         TR_Log("冲突：%s 被外部修改（当前 %.3f，本插件上次写入 %.3f），保留原始值并继续写入",
             g_sParamName[idx], current, g_fParamLastWrite[idx]);
     }
 
-    if (haveCurrent)
-    {
-        TR_RecordOriginal(idx, current);
-    }
+    if (!haveCurrent || (!g_bParamHasOriginal[idx] && !TR_Originals(client, idx))) return TR_FAILED;
 
-    if (g_bParamInt[idx])
+    if (cv == g_cvDeathsDoor && deathMenu)
+    {
+        char message[160];
+        bool applied = TR_DeathsDoor_SetEnabled(value != 0.0, message, sizeof(message));
+        TR_Reply(client, "%s", message);
+        if (!applied) return TR_FAILED;
+    }
+    else if (g_bParamInt[idx])
     {
         cv.SetInt(RoundToNearest(value));
     }
@@ -945,14 +948,14 @@ bool TR_ParamWrite(int idx, float value, bool silent = false)
     float after = 0.0;
     if (!TR_ParamRead(idx, after))
     {
-        return false;
+        return TR_FAILED;
     }
     g_fParamLastWrite[idx] = after;
     g_bParamHasLastWrite[idx] = true;
     g_iParamWriteCount[idx]++;
     g_iStatParamsWritten++;
 
-    bool ok = FloatAbs(after - value) <= (g_bParamInt[idx] ? 0.5 : 0.0005);
+    bool ok = after == value;
     if (!ok)
     {
         TR_Log("参数 %s 写入未完全生效：请求 %.3f，实际 %.3f（引擎可能限制范围）",
@@ -965,125 +968,11 @@ bool TR_ParamWrite(int idx, float value, bool silent = false)
     }
     // An engine bound may accept a different value. Keep the value that actually took effect.
     if (ok || (haveCurrent && after != current)) TR_RememberParam(idx, after);
-    return ok;
-}
-
-bool TR_ParamRestore(int idx, bool silent = false)
-{
-    if (idx < 0 || idx >= g_iParamCount)
-    {
-        return false;
-    }
-    if (g_iParamKind[idx] == TRK_VSCRIPT)
-    {
-        // 脚本字段没有“注册默认值”，只做再次读取提示。
-        if (!silent)
-        {
-            TR_Chat(0, "脚本字段 %s 无引擎注册默认值，不能恢复默认", g_sParamName[idx]);
-        }
-        return false;
-    }
-    ConVar cv = g_ParamCVar[idx];
-    if (cv == null)
-    {
-        return false;
-    }
-    float target;
-    if (g_bParamHasOriginal[idx])
-    {
-        target = g_fParamOriginal[idx];
-    }
-    else
-    {
-        target = TR_ParamDefault(idx);
-    }
-    bool ok = TR_ParamWrite(idx, target, silent);
-    return ok;
-}
-
-void TR_RestoreAll(bool silent = false)
-{
-    int restored = 0;
-    for (int i = 0; i < g_iParamCount; i++)
-    {
-        if (g_iParamKind[i] == TRK_VSCRIPT || !g_bParamHasOriginal[i])
-        {
-            continue;
-        }
-        if (TR_ParamRestore(i, true))
-        {
-            restored++;
-        }
-    }
-    TR_Log("恢复全部参数：%d 项", restored);
-    if (!silent)
-    {
-        TR_Chat(0, "已恢复 %d 项引擎参数到本插件记录的初始值", restored);
-    }
-}
-
-// ---------------------------------------------------------------- 简易键值文件
-bool TR_ReadKeyValueFile(const char[] path, StringMap out)
-{
-    if (!FileExists(path))
-    {
-        return false;
-    }
-    File file = OpenFile(path, "r");
-    if (file == null)
-    {
-        return false;
-    }
-    char line[256];
-    while (!file.EndOfFile() && file.ReadLine(line, sizeof(line)))
-    {
-        TrimString(line);
-        if (line[0] == '\0' || (line[0] == '#' && StrContains(line, "#name=") != 0) || line[0] == ';')
-        {
-            continue;
-        }
-        char key[96];
-        int split = SplitString(line, "=", key, sizeof(key));
-        if (split <= 0)
-        {
-            continue;
-        }
-        char value[128];
-        strcopy(value, sizeof(value), line[split]);
-        TrimString(key);
-        TrimString(value);
-        if (key[0] != '\0')
-        {
-            out.SetString(key, value);
-        }
-    }
-    delete file;
-    return true;
-}
-
-bool TR_WriteKeyValueFile(const char[] path, StringMap map)
-{
-    File file = OpenFile(path, "w");
-    if (file == null)
-    {
-        TR_Log("无法写入 %s", path);
-        return false;
-    }
-    file.WriteLine("# Tank Run 综合控制中心 - 自动生成，请勿手工编辑");
-    StringMapSnapshot snap = map.Snapshot();
-    char key[96];
-    char value[192];
-    for (int i = 0; i < snap.Length; i++)
-    {
-        snap.GetKey(i, key, sizeof(key));
-        if (map.GetString(key, value, sizeof(value)))
-        {
-            file.WriteLine("%s=%s", key, value);
-        }
-    }
-    delete snap;
-    delete file;
-    return true;
+    // A legacy command may repeat the current flag. The numeric setting
+    // follows it in the registry, so it wins in mixed files and replays.
+    if (ok && cv == g_cvAutoDouble && !g_bRestoringSession)
+        return TR_TryWrite(TR_FindParamByName("tankrun_auto_count"), value + 1.0, silent, client);
+    return ok ? TR_OK : TR_FAILED;
 }
 
 // Hidden ConVars live in the SourceMod process and survive a plugin unload/reload.
@@ -1112,6 +1001,13 @@ void TR_InitSession()
     for (int i = 0; i < g_iParamCount; i++)
     {
         g_ParamSession[i] = TR_SessionSlot(g_sParamName[i]);
+        if (g_iParamKind[i] != TRK_VSCRIPT)
+        {
+            char key[96];
+            Format(key, sizeof(key), "original_%s", g_sParamName[i]);
+            g_OriginalSession[i] = TR_SessionSlot(key);
+            g_bParamHasOriginal[i] = TR_ReadBits(g_OriginalSession[i], i, g_fParamOriginal[i]);
+        }
         if (g_iParamKind[i] == TRK_PLUGIN && g_ParamCVar[i] != null)
         {
             g_ParamCVar[i].AddChangeHook(TR_OnPluginConfigChanged);
@@ -1128,13 +1024,20 @@ void TR_RememberParam(int idx, float value)
     g_ParamSession[idx].SetString(bits);
 }
 
+bool TR_ReadBits(ConVar slot, int idx, float &value)
+{
+    char bits[24], canonical[24];
+    slot.GetString(bits, sizeof(bits));
+    int raw;
+    if (!bits[0] || StringToIntEx(bits, raw) != strlen(bits)) return false;
+    IntToString(raw, canonical, sizeof(canonical));
+    value = view_as<float>(raw);
+    return StrEqual(bits, canonical) && TR_ValidValue(idx, value);
+}
+
 bool TR_ReadSessionParam(int idx, float &value)
 {
-    char bits[24];
-    g_ParamSession[idx].GetString(bits, sizeof(bits));
-    if (bits[0] == '\0') return false;
-    value = view_as<float>(StringToInt(bits));
-    return TR_ClampValue(idx, value);
+    return TR_ReadBits(g_ParamSession[idx], idx, value);
 }
 
 void TR_ApplySessionConVars()
@@ -1144,18 +1047,37 @@ void TR_ApplySessionConVars()
     for (int i = 0; i < TR_SESSION_EXTRA; i++)
     {
         g_ExtraSession[i].GetString(saved, sizeof(saved));
-        if (saved[0] != '\0') g_ExtraConfig[i].SetString(saved);
+        float flag;
+        if (strlen(saved) < sizeof(saved)-1 && TR_Number(saved, flag, true) && (flag == 0.0 || flag == 1.0))
+            g_ExtraConfig[i].SetString(flag == 1.0 ? "1" : "0");
     }
     for (int i = 0; i < g_iParamCount; i++)
     {
         ConVar cv = g_ParamCVar[i];
         float value;
         if (cv == null || !TR_ReadSessionParam(i, value)) continue;
-        if (g_iParamKind[i] == TRK_ENGINE && !TR_FeatureEnabled()) continue;
-        if (g_bParamInt[i]) cv.SetInt(RoundToNearest(value));
-        else cv.SetFloat(value);
-        TR_ParamRead(i, g_fParamLastWrite[i]);
-        g_bParamHasLastWrite[i] = true;
+        float current;
+        if (!TR_FeatureEnabled() || !TR_ParamRead(i, current)) continue;
+        if (current == value)
+        {
+            g_fParamLastWrite[i] = value;
+            g_bParamHasLastWrite[i] = true;
+            continue;
+        }
+        // An engine override without its original may be a damaged legacy session.
+        if (g_iParamKind[i] == TRK_ENGINE && !g_bParamHasOriginal[i])
+        {
+            TR_Log("会话跳过 %s：缺少首次原值", g_sParamName[i]);
+            continue;
+        }
+        if (g_iParamKind[i] == TRK_ENGINE && !g_bParamHasLastWrite[i])
+        {
+            // Only plugin writes populate the engine session slot. Preserve that
+            // comparison point if a third party changed the engine while unloaded.
+            g_fParamLastWrite[i] = value;
+            g_bParamHasLastWrite[i] = true;
+        }
+        TR_TryWrite(i, value);
     }
     g_bRestoringSession = false;
 }
@@ -1173,203 +1095,6 @@ void TR_ApplySessionScript()
             TR_VScriptSetField(i, value);
         }
     }
-}
-
-// ---------------------------------------------------------------- 手动配置文件（与进程内自动保留分开）
-void TR_SaveSettings()
-{
-    StringMap map = new StringMap();
-    for (int i = 0; i < g_iParamCount; i++)
-    {
-        if (g_iParamKind[i] != TRK_PLUGIN || g_ParamCVar[i] == null)
-        {
-            continue;
-        }
-        char buf[64];
-        if (g_bParamInt[i])
-        {
-            Format(buf, sizeof(buf), "%d", g_ParamCVar[i].IntValue);
-        }
-        else
-        {
-            TR_FormatNumber(g_ParamCVar[i].FloatValue, buf, sizeof(buf));
-        }
-        map.SetString(g_sParamName[i], buf);
-    }
-    TR_WriteKeyValueFile(g_sSettingsPath, map);
-    delete map;
-}
-
-void TR_LoadSettings()
-{
-    StringMap map = new StringMap();
-    if (!TR_ReadKeyValueFile(g_sSettingsPath, map))
-    {
-        delete map;
-        return;
-    }
-    int applied = 0;
-    for (int i = 0; i < g_iParamCount; i++)
-    {
-        if (g_iParamKind[i] != TRK_PLUGIN || g_ParamCVar[i] == null)
-        {
-            continue;
-        }
-        char buf[64];
-        if (!map.GetString(g_sParamName[i], buf, sizeof(buf)))
-        {
-            continue;
-        }
-        float value = StringToFloat(buf);
-        if (!TR_ClampValue(i, value)) continue;
-        if (g_bParamInt[i])
-        {
-            g_ParamCVar[i].SetInt(RoundToNearest(value));
-        }
-        else
-        {
-            g_ParamCVar[i].SetFloat(value);
-        }
-        TR_ParamRead(i, value);
-        TR_RememberParam(i, value);
-        applied++;
-    }
-    delete map;
-    TR_Log("已加载插件设置 %d 项", applied);
-}
-
-// ---------------------------------------------------------------- 预设（8 个槽位）
-void TR_GetPresetPath(int slot, char[] path, int maxlen)
-{
-    BuildPath(Path_SM, path, maxlen, "%s/tankrun_control_preset%d.cfg", g_sPresetDir, slot + 1);
-}
-
-bool TR_GetPresetName(int slot, char[] name, int maxlen)
-{
-    char path[PLATFORM_MAX_PATH];
-    TR_GetPresetPath(slot, path, sizeof(path));
-    StringMap map = new StringMap();
-    bool ok = TR_ReadKeyValueFile(path, map) && map.GetString("#name", name, maxlen);
-    if (!ok)
-    {
-        strcopy(name, maxlen, "");
-    }
-    delete map;
-    return ok && name[0] != '\0';
-}
-
-void TR_FormatPresetSlot(int slot, char[] buffer, int maxlen)
-{
-    char name[64];
-    if (TR_GetPresetName(slot, name, sizeof(name)))
-    {
-        char safeName[32];
-        TR_TruncateUtf8(name, safeName, sizeof(safeName), 20);
-        Format(buffer, maxlen, "预设 %d：%s", slot + 1, safeName);
-    }
-    else
-    {
-        Format(buffer, maxlen, "预设 %d：（空）", slot + 1);
-    }
-}
-
-bool TR_SavePreset(int slot, const char[] name)
-{
-    char path[PLATFORM_MAX_PATH];
-    TR_GetPresetPath(slot, path, sizeof(path));
-    StringMap map = new StringMap();
-    map.SetString("#name", name);
-    int stored = 0;
-    for (int i = 0; i < g_iParamCount; i++)
-    {
-        if (g_iParamKind[i] == TRK_VSCRIPT)
-        {
-            continue;
-        }
-        float value;
-        if (!TR_ParamRead(i, value))
-        {
-            continue;
-        }
-        char buf[64];
-        if (g_bParamInt[i])
-        {
-            Format(buf, sizeof(buf), "%d", RoundToNearest(value));
-        }
-        else
-        {
-            TR_FormatNumber(value, buf, sizeof(buf));
-        }
-        map.SetString(g_sParamName[i], buf);
-        stored++;
-    }
-    bool ok = TR_WriteKeyValueFile(path, map);
-    delete map;
-    TR_Log("保存预设 %d（%s）：%d 项，结果 %s", slot + 1, name, stored, ok ? "成功" : "失败");
-    return ok;
-}
-
-int TR_ApplyPreset(int slot, int client)
-{
-    char path[PLATFORM_MAX_PATH];
-    TR_GetPresetPath(slot, path, sizeof(path));
-    StringMap map = new StringMap();
-    if (!TR_ReadKeyValueFile(path, map))
-    {
-        delete map;
-        return -1;
-    }
-    int applied = 0;
-    int skipped = 0;
-    for (int i = 0; i < g_iParamCount; i++)
-    {
-        if (g_iParamKind[i] == TRK_VSCRIPT)
-        {
-            continue;
-        }
-        char buf[64];
-        if (!map.GetString(g_sParamName[i], buf, sizeof(buf)))
-        {
-            continue;
-        }
-        float value = StringToFloat(buf);
-        float validated = value;
-        if (!TR_ClampValue(i, validated) || validated != value)
-        {
-            TR_Log("预设 %d：跳过越界参数 %s=%s", slot + 1, g_sParamName[i], buf);
-            skipped++;
-            continue;
-        }
-        bool ok = TR_ParamWrite(i, value, true);
-        if (ok)
-        {
-            applied++;
-        }
-        else
-        {
-            skipped++;
-        }
-    }
-    delete map;
-    TR_Log("应用预设 %d：成功 %d 项，跳过 %d 项", slot + 1, applied, skipped);
-    if (client > 0)
-    {
-        TR_Chat(client, "应用预设 %d：成功 %d 项，跳过 %d 项", slot + 1, applied, skipped);
-    }
-    return applied;
-}
-
-bool TR_DeletePreset(int slot)
-{
-    char path[PLATFORM_MAX_PATH];
-    TR_GetPresetPath(slot, path, sizeof(path));
-    if (!FileExists(path))
-    {
-        return false;
-    }
-    bool ok = DeleteFile(path);
-    TR_Log("删除预设 %d：%s", slot + 1, ok ? "成功" : "失败");
-    return ok;
 }
 
 // ---------------------------------------------------------------- VScript 桥
@@ -1556,22 +1281,29 @@ bool TR_VScriptSetField(int idx, float value)
 
 bool TR_VScriptReadFrontPhase()
 {
-    char code[840], result[32];
+    char code[1024], result[80], interval[48];
+    float seconds = g_cvAutoInterval.FloatValue;
+    if (!(seconds > 0.0 && seconds <= TR_NUMERIC_MAX)) return false;
+    TR_FormatNumber(seconds, interval, sizeof(interval));
     Format(code, sizeof(code),
-        "local s = ::SessionState; local o = ::SessionOptions; if (s.TanksDisabled || o.cm_TankLimit <= 0) { Convars.SetValue(\"%s\", \"PAUSE\"); } else { local old = o.cm_TankLimit; local wasOn = s.SpawnTankThink; o.cm_TankLimit = %d; s.SpawnTankThink = false; Convars.SetValue(\"%s\", format(\"OPEN|%%d|%%d\", old.tointeger(), wasOn ? 1 : 0)); }",
-        TR_BRIDGE, g_cvAutoLimit.IntValue, TR_BRIDGE);
+        "local s = ::SessionState; local o = ::SessionOptions; if (s.TanksDisabled || o.cm_TankLimit <= 0) { Convars.SetValue(\"%s\", \"PAUSE\"); } else { local old = o.cm_TankLimit; local prev = s.SpawnInterval.tofloat(); local wasOn = s.SpawnTankThink; s.SpawnInterval = (%s).tofloat(); o.cm_TankLimit = %d; s.SpawnTankThink = false; Convars.SetValue(\"%s\", format(\"OPEN|%%d|%%d|%%.9g|%%.9g\", old.tointeger(), wasOn ? 1 : 0, prev, s.SpawnInterval.tofloat())); }",
+        TR_BRIDGE, interval, TR_FrontGoal(), TR_BRIDGE);
     if (!TR_RunVScript(code, result, sizeof(result))) return false;
     if (StrEqual(result, "PAUSE"))
     {
         g_iVTankLimit = 0;
         return false;
     }
-    char parts[3][16];
-    if (ExplodeString(result, "|", parts, sizeof(parts), sizeof(parts[])) != 3 || !StrEqual(parts[0], "OPEN")) return false;
+    char parts[5][24];
+    if (ExplodeString(result, "|", parts, sizeof(parts), sizeof(parts[])) != 5 || !StrEqual(parts[0], "OPEN")) return false;
+    float previous = StringToFloat(parts[3]);
+    if (previous != g_LastInterval) g_OriginalInterval = previous;
+    g_LastInterval = StringToFloat(parts[4]);
+    g_fVSpawnInterval = g_LastInterval;
     int before = StringToInt(parts[1]);
     if (before != g_iLastManagedStockLimit) g_iOriginalStockLimit = before;
-    g_iLastManagedStockLimit = g_cvAutoLimit.IntValue;
-    g_iVTankLimit = g_cvAutoLimit.IntValue;
+    g_iLastManagedStockLimit = TR_FrontGoal();
+    g_iVTankLimit = g_iLastManagedStockLimit;
     g_bVThink = false;
     if (StringToInt(parts[2]) != 0) g_bScriptThinkDisabled = true;
     return true;
@@ -1579,10 +1311,12 @@ bool TR_VScriptReadFrontPhase()
 
 void TR_VScriptReleaseFrontPhase(bool restoreThink)
 {
-    char code[768], result[16];
+    char code[1024], result[16], original[48], last[48];
+    TR_FormatNumber(g_OriginalInterval, original, sizeof(original));
+    TR_FormatNumber(g_LastInterval, last, sizeof(last));
     Format(code, sizeof(code),
-        "local s = ::SessionState; local o = ::SessionOptions; if (%d > 0 && o.cm_TankLimit == %d) { o.cm_TankLimit = %d; } if (%s && !s.TanksDisabled && o.cm_TankLimit > 0) { s.SpawnTankThink = true; } Convars.SetValue(\"%s\", \"RESTORED\");",
-        g_iOriginalStockLimit, g_iLastManagedStockLimit, g_iOriginalStockLimit, restoreThink ? "true" : "false", TR_BRIDGE);
+        "local s = ::SessionState; local o = ::SessionOptions; if (%s > 0 && s.SpawnInterval == %s) s.SpawnInterval = %s; if (%d > 0 && o.cm_TankLimit == %d) { o.cm_TankLimit = %d; } if (%s && !s.TanksDisabled && o.cm_TankLimit > 0) { s.SpawnTankThink = true; } Convars.SetValue(\"%s\", \"RESTORED\");",
+        last, last, original, g_iOriginalStockLimit, g_iLastManagedStockLimit, g_iOriginalStockLimit, restoreThink ? "true" : "false", TR_BRIDGE);
     TR_RunVScript(code, result, sizeof(result));
 }
 
@@ -1592,17 +1326,25 @@ void TR_CreateConVars()
     g_cvEnabled         = CreateConVar("tankrun_enabled", "1", "Tank Run 综合控制中心：功能总开关", FCVAR_NOTIFY);
     g_cvPublicReadonly  = CreateConVar("tankrun_public_readonly", "0", "允许普通玩家打开只读菜单（不能修改）", FCVAR_NOTIFY);
     g_cvDebug           = CreateConVar("tankrun_debug", "0", "控制台调试输出", FCVAR_NOTIFY);
-    g_cvLogEvents       = CreateConVar("tankrun_log_events", "1", "记录 Tank/投石/拳击事件到日志", FCVAR_NOTIFY);
+    g_cvInfectedGuard = CreateConVar("tankrun_infected_guard", "0", "High-slot Tank Run only. Block damage from another infected client.", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvLogEvents       = CreateConVar("tankrun_log_events", "1", "可选生命周期事件，不控制原生审计", FCVAR_NOTIFY);
+    g_cvTraceEvents     = CreateConVar("tankrun_trace_events", "0", "高频战斗诊断，仅供短时排查，可能降低 tick", FCVAR_NOTIFY);
     g_cvAiOnly          = CreateConVar("tankrun_ai_only", "1", "只对 AI Tank 应用策略（玩家控制的 Tank 不介入）", FCVAR_NOTIFY);
     g_cvConflictMode    = CreateConVar("tankrun_conflict_mode", "0", "参数冲突处理：0=警告后写入 1=拒绝写入", FCVAR_NOTIFY);
-    g_cvDefaultExpert   = CreateConVar("tankrun_default_expert", "1", "Tank Run 进图时默认专家难度", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvDefaultExpert   = CreateConVar("tankrun_default_expert", "1", "个人 Tank Run 每张地图配置完成时请求一次专家", FCVAR_NOTIFY, true, 0.0, true, 1.0);
 
     g_cvAutoSpawn       = CreateConVar("tankrun_auto_spawn", "1", "Tank Run 统一自动生成开关", FCVAR_NOTIFY);
     g_cvAutoInterval    = CreateConVar("tankrun_auto_interval", "2.0", "插件自动生成间隔（秒）", FCVAR_NOTIFY);
-    g_cvAutoLimit       = CreateConVar("tankrun_auto_limit", "30", "Tank Run 脚本与插件共用的在场 Tank 上限", FCVAR_NOTIFY, true, 1.0, true, 31.0);
+    g_cvAutoLimit       = CreateConVar("tankrun_auto_limit", "254", "在场总目标，0 按实际槽位和实体余量补足", FCVAR_NOTIFY, true, 0.0, true, 254.0);
+#if defined TR_STANDARD
+    g_cvPlayerLimit     = CreateConVar("tankrun_player_limit", "-1", "真人席位，-1 沿用现有设置", FCVAR_NOTIFY, true, -1.0, true, 31.0);
+#else
+    g_cvPlayerLimit     = CreateConVar("tankrun_player_limit", "1", "真人席位", FCVAR_NOTIFY, true, -1.0, true, 31.0);
+#endif
     g_cvRotateOldest    = CreateConVar("tankrun_rotate_oldest", "1", "自动生成满员时处死最早出生的 AI Tank 再补位", FCVAR_NOTIFY, true, 0.0, true, 1.0);
-    g_cvFastSlotReclaim = CreateConVar("tankrun_fast_slot_reclaim", "1", "死亡 AI Tank 快速回收槽位：0=原版6秒 1=仅Tank Run次帧回收 2=全模式次帧回收", FCVAR_NOTIFY, true, 0.0, true, 2.0);
-    g_cvAutoDouble      = CreateConVar("tankrun_auto_double", "0", "插件自动生成时每次尝试双 Tank", FCVAR_NOTIFY);
+    g_cvFastSlotReclaim = CreateConVar("tankrun_fast_slot_reclaim", "1", "死亡 AI Tank 快速回收槽位：0=常规 1=仅Tank Run 2=全模式，原石保护后请求，断线才腾位", FCVAR_NOTIFY, true, 0.0, true, 2.0);
+    g_cvBatch           = CreateConVar("tankrun_auto_count", "1", "每批原生 Tank 请求数，正整数，按实际余量裁剪", FCVAR_NOTIFY);
+    g_cvAutoDouble      = CreateConVar("tankrun_auto_double", "0", "兼容旧开关，写入时改为每批 1 或 2 只", FCVAR_NOTIFY);
     g_cvSpawnMode       = CreateConVar("tankrun_spawn_mode", "0", "生成方式：0=原生随机区域 1=距离带 2=准星位置 3=Tank Run 脚本 4=幸存者附近原生选位", FCVAR_NOTIFY);
     g_cvSpawnVisibility = CreateConVar("tankrun_spawn_visibility", "0", "Tank Run 刷点规则：0=跟随游戏难度 1=普通遮挡 2=高难度前线", FCVAR_NOTIFY, true, 0.0, true, 2.0);
     g_cvSpawnMin        = CreateConVar("tankrun_spawn_min_dist", "220.0", "生成最小距离（单位）", FCVAR_NOTIFY);
@@ -1654,11 +1396,13 @@ void TR_CreateConVars()
     g_cvFastWipe        = CreateConVar("tankrun_fast_wipe", "1", "缩短合作团灭结束演出与重开等待：0=关闭 1=仅 Tank Run 合作 2=所有合作", FCVAR_NOTIFY, true, 0.0, true, 2.0);
     g_cvWipeDelay       = CreateConVar("tankrun_wipe_delay", "1.5", "合作团灭后缩短到的结束演出与重开等待时长（秒，原版 7.0）", FCVAR_NOTIFY, true, 0.5, true, 7.0);
 
-    g_cvRockTargetGlow  = CreateConVar("tankrun_rock_target_glow", "0", "投石目标描边：真实 Tank 本体可透视实时动作描边，起手鲜红、转锁闪烁琥珀金（仅 Tank Run 合作，默认 0）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvRockPairing = CreateConVar("tankrun_rock_pairing", "0", "合作投石配对：以同色同形短标关联投手、石头和目标", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvRockGlow = CreateConVar("tankrun_rock_glow", "0", "合作飞石本体实时描边，字段缺失仅用材质辅助", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvRockTargetGlow  = CreateConVar("tankrun_rock_target_glow", "0", "投手描边：请求真实 Tank 本体描边，起手鲜红、转锁闪烁琥珀金（仅 Tank Run 合作，默认 0）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
     g_cvNoFriendlyFire  = CreateConVar("tankrun_no_friendly_fire", "1", "取消生还者友伤（仅 Tank Run 合作，保留自伤/感染者/真实环境伤害）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
     g_cvNoWaterSlowdown = CreateConVar("tankrun_no_water_slowdown", "1", "取消生还者水中减速（仅 Tank Run 合作，使用原版 WaterSlowsMovement 机制）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
     g_cvDeathsDoor      = CreateConVar("tankrun_deaths_door", "0", "死门模式（站立倒地即死，<40血黑白心跳门控，不切模式/不重启/不追杀已倒地玩家）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
-    g_cvBaitRockSlay    = CreateConVar("tankrun_bait_rock_slay", "0", "骗饼处死：近距离手的原石确认越界背离或碎裂且未命中生还者时处死", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+    g_cvBaitRockSlay    = CreateConVar("tankrun_bait_rock_slay", "0", "骗饼处死：近距原石确认碎裂且未中离手原目标时处死，只中旁人不免罚", FCVAR_NOTIFY, true, 0.0, true, 1.0);
     g_cvBaitPunchSlay   = CreateConVar("tankrun_bait_punch_slay", "0", "骗拳处死（原版 AI Tank 与补位 Tank，打中生还者免死，近距朝玩家挥空才处死）", FCVAR_NOTIFY, true, 0.0, true, 1.0);
 
     g_cvBridge          = CreateConVar(TR_BRIDGE, "", "内部 VScript 读回通道；请勿手工修改", FCVAR_DONTRECORD);
@@ -1674,18 +1418,21 @@ void TR_RegisterParams()
     p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_interval", "自动生成间隔(秒)",
         0.5, 600.0, 0.5, false, true, TRV_NONE, "使用引擎 tick 间隔换算，不按固定 tick 计");
     TR_Quick(p, 2.0, 5.0, 20.0, 60.0);
-    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_limit", "在场 Tank 上限(只)",
-        1.0, 31.0, 1.0, true, true, TRV_NONE, "默认只刷原生 Tank，实际数量随客户端槽位调整");
-    TR_Quick(p, 2.0, 8.0, 20.0, 30.0);
+    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_limit", "在场 Tank 目标(只)",
+        0.0, 254.0, 1.0, true, true, TRV_NONE, "0=按余量补足，正数=原生活体目标。受实际槽位与实体余量限制");
+    TR_Quick(p, 8.0, 30.0, 48.0, 0.0);
     p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_rotate_oldest", "满员轮换最早 Tank",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "自动生成到期且满员时处死最早出生的 AI Tank，给新 Tank 腾位置");
     TR_Quick(p, 0.0, 1.0);
     p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_fast_slot_reclaim", "死亡 Tank 快速回收槽位",
-        0.0, 2.0, 1.0, true, true, TRV_NONE, "0=原版6秒 1=仅Tank Run次帧回收（单人/本地主机省槽减负） 2=全模式次帧回收");
+        0.0, 2.0, 1.0, true, true, TRV_NONE, "0=常规 1=仅Tank Run 2=全模式。最早次帧请求，原石可延后，断线才腾位");
     TR_Quick(p, 0.0, 1.0, 2.0);
-    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_double", "每次生成双 Tank",
-        0.0, 1.0, 1.0, true, true, TRV_NONE, "插件策略：一次调度生成两只");
+    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_double", "旧开关：设为单刷或双刷",
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "写入 0/1 重设批量为 1/2，实际值请看每批请求数");
     TR_Quick(p, 0.0, 1.0);
+    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_auto_count", "每批请求数(只)",
+        1.0, TR_INT_MAX, 1.0, true, true, TRV_NONE, "只用于自动批量。手动默认 1 只。按可用原生槽、实体、活体目标和落点裁剪");
+    TR_Quick(p, 1.0, 2.0, 8.0, 64.0);
     p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_spawn_mode", "生成方式",
         0.0, float(_:TRSP_COUNT) - 1.0, 1.0, true, true, TRV_NONE,
         "0=原生随机区域 1=距离带 2=准星位置 3=Tank Run 脚本 4=幸存者附近原生选位");
@@ -1798,7 +1545,7 @@ void TR_RegisterParams()
     p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "z_tank_throw_fail_interval", "投石失败间隔(秒)",
         0.0, 120.0, 0.5, false, true, TRV_NONE, "原生注册参数");
     TR_Quick(p, 0.0, 1.0, 5.0, 10.0);
-    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_allow_range", "投石允许距离",
+    p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "tank_throw_allow_range", "最小允许投距",
         0.0, 5000.0, 10.0, false, true, TRV_NONE, "原生资格距离门");
     TR_Quick(p, 250.0, 500.0, 1000.0, 1500.0);
     p = TR_AddParam(SEC_ROCK, TRK_ENGINE, "z_tank_throw_force", "原生投石力度",
@@ -1837,9 +1584,9 @@ void TR_RegisterParams()
     p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_target_scan", "感知扫描间隔(秒)",
         0.1, 5.0, 0.1, false, true, TRV_NONE, "插件观察/首次接敌检测周期，默认 0.4 秒");
     TR_Quick(p, 0.2, 0.4, 1.0, 2.0);
-    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_enabled", "首石前严锁拳击",
+    p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_enabled", "见面投石（首石禁拳）",
         0.0, 1.0, 1.0, true, true, TRV_NONE,
-        "出生即严锁拳击直至真实离手或起手遭硬直打断（方案1b）；近距无法出拳时极速扔饼");
+        "首石前禁拳，近距可主动请求投石。保留原生投距、冷却和后续投石");
     TR_Quick(p, 0.0, 1.0);
     p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_allow_props", "首石前允许破障拍车",
         0.0, 1.0, 1.0, true, true, TRV_NONE,
@@ -1851,7 +1598,7 @@ void TR_RegisterParams()
     TR_Quick(p, 0.0, 1.0);
     p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_quick_range", "极速扔饼距离",
         0.0, 1000.0, 20.0, false, true, TRV_NONE,
-        "覆盖原生 tank_throw_allow_range=250 盲区；0=仅在贴脸试图出拳被锁时触发");
+        "近距极速首石触发上限，与最小允许投距独立；0=仅在贴脸试图出拳被锁时触发");
     TR_Quick(p, 0.0, 260.0, 280.0, 400.0);
     p = TR_AddParam(SEC_TARGET, TRK_PLUGIN, "tankrun_firstrock_timeout", "首石超时(秒,0=禁)",
         0.0, 30.0, 1.0, false, true, TRV_NONE,
@@ -1903,17 +1650,17 @@ void TR_RegisterParams()
     p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_no_water_slowdown", "取消水中减速",
         0.0, 1.0, 1.0, true, true, TRV_NONE, "使用原版 WaterSlowsMovement=0 消除生还者水中减速，退出或停用时自动恢复原值");
     TR_Quick(p, 0.0, 1.0);
-    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_rock_target_glow", "投石目标描边",
-        0.0, 1.0, 1.0, true, true, TRV_NONE, "仅Tank Run合作：真实Tank本体可透视实时动作描边（起手常亮鲜红 / 转锁闪烁琥珀金；也可在 !tank2 切换）");
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_rock_target_glow", "投手描边",
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "仅Tank Run合作：请求真实 Tank 本体描边（起手常亮鲜红 / 转锁闪烁琥珀金；也可在 !tank2 切换）");
     TR_Quick(p, 0.0, 1.0);
     p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_deaths_door", "死门模式(倒地即死)",
-        0.0, 1.0, 1.0, true, true, TRV_NONE, "也可由 !tank2 -> 模式选择 切换；站立倒地即死，有效血量<40才出黑白与心跳，关闭无损还原");
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "也可由 !tank2 -> 死门模式 切换；站立倒地即死，有效血量<40才出黑白与心跳，关闭无损还原");
     TR_Quick(p, 0.0, 1.0);
     p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_bait_rock_slay", "骗饼处死",
-        0.0, 1.0, 1.0, true, true, TRV_NONE, "离手时原锁定真人边缘距<=64u，确认完全越界背离或碎裂且未中生还者时处死");
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "离手时原锁定真人边缘距<=64u，确认碎裂后只中旁人或落空处死，命中原目标免罚");
     TR_Quick(p, 0.0, 1.0);
     p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_bait_punch_slay", "骗拳处死",
-        0.0, 1.0, 1.0, true, true, TRV_NONE, "也可由 !tank2 -> 处死选择 切换；0~2身位边缘距+朝真人出拳，打中生还者免死，整拳挥空才处死");
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "也可由 !tank2 -> 骗拳与骗饼 切换；0~2身位边缘距+朝真人出拳，打中生还者免死，整拳挥空才处死");
     TR_Quick(p, 0.0, 1.0);
 
     p = TR_AddParam(SEC_RULES, TRK_ENGINE, "z_spawn_range", "原生 Z 生成范围",
@@ -1949,7 +1696,7 @@ void TR_RegisterParams()
         "统一自动生成间隔的兼容入口");
     TR_Quick(p, 2.0, 5.0, 20.0, 60.0);
     p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_tank_limit", "脚本数量门(只)",
-        0.0, 31.0, 1.0, true, true, TRV_LIMIT,
+        0.0, 2048.0, 1.0, true, true, TRV_LIMIT,
         "0=暂停阶段生成；正值同步到在场总量上限");
     TR_Quick(p, 0.0, 2.0, 8.0, 30.0);
     p = TR_AddParam(SEC_RULES, TRK_VSCRIPT, "tankrun_script_double_tanks", "脚本双 Tank 开关",
@@ -1960,4 +1707,16 @@ void TR_RegisterParams()
         500.0, 20000.0, 100.0, true, true, TRV_TANKHEALTH,
         "Tank Run 脚本 SessionState.TankHealth；模式在 tank_spawn 时应用");
     TR_Quick(p, 2000.0, 3000.0, 4000.0, 5000.0);
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_rock_pairing", "石头探测与配对",
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "仅 Tank Run 合作：同色同形短标，飞石只示离手目标，不预测命中");
+    TR_Quick(p, 0.0, 1.0);
+    p = TR_AddParam(SEC_RULES, TRK_PLUGIN, "tankrun_rock_glow", "飞石实时描边",
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "仅 Tank Run 合作：尝试共享本体描边，缺字段时仅材质辅助");
+    TR_Quick(p, 0.0, 1.0);
+    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_player_limit", "真人生还者席位",
+        -1.0, 31.0, 1.0, true, true, TRV_NONE, "-1 沿用原设置，0 按需增加，正数预留真人席。须先在服务器开放连接");
+    TR_Quick(p, 0.0, 8.0, 12.0, 16.0);
+    p = TR_AddParam(SEC_SPAWN, TRK_PLUGIN, "tankrun_capacity_enabled", "旧补位开关（原生版禁用）",
+        0.0, 1.0, 1.0, true, true, TRV_NONE, "本版只允许原生 AI");
+    TR_Quick(p, 0.0, 1.0);
 }

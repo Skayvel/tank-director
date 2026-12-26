@@ -1,0 +1,19 @@
+// Adapted build label for the local TR263 F10D loader.
+
+#ifndef _METAMOD_AUTO_VERSION_INFORMATION_H_
+#define _METAMOD_AUTO_VERSION_INFORMATION_H_
+
+#define MMS_BUILD_TAG		"dev"
+#define MMS_BUILD_CSET		"a78d029"
+#define MMS_BUILD_MAJOR		"1"
+#define MMS_BUILD_MINOR		"12"
+#define MMS_BUILD_RELEASE	"0"
+#define MMS_BUILD_LOCAL_REV      "1231"
+
+#define MMS_BUILD_UNIQUEID       "1231:" MMS_BUILD_CSET
+
+#define MMS_VERSION_STRING	"1.12.0-dev+1231.tr263-f10d"
+#define MMS_VERSION_FILE	1,12,0,0
+
+#endif /* _METAMOD_AUTO_VERSION_INFORMATION_H_ */
+    

@@ -1,8 +1,10 @@
 # 原生接口研究
 
-原生侧被研究过的接口分三类：**ConVar**、**公开 Hook/native**、**模式脚本字段**。本文是索引与结论摘要，完整表在 `analysis/tankrun-interface-inventory-20261115/interfaces.md`。
+> 历史研究记录。适用范围以文中构建和日期为限，当前版本见[手册](../../README.md)。
 
-> 该清单是 2026-11-15 的快照。产品接口现状见 [接口参考](../../reference/api/README.md)。
+按 ConVar、公开回调与 native、模式脚本字段三类整理。插件当前用法见[接口参考](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/reference/api/README.md)。
+
+> 该清单是 2026-11-15 的快照。产品接口现状见 [接口参考](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/reference/api/README.md)。
 
 ---
 
@@ -12,7 +14,7 @@
 
 | ConVar | 注册默认 | 模式声明 | 消费点 | 结论 |
 |---|---:|---|---|---|
-| `z_tank_throw_interval` | 5 | Tank Run 声明 999999 | Activate `10367b60` / Update `10369590` / clear `10367d90` → setter `10360e00` | 激活设 `interval+1`；特定中断设 `interval`；clear 设 `max(interval,param)`；自然结束不重设 |
+| `z_tank_throw_interval` | 5 | Tank Run 声明 999999 | Activate `0x10367b60` / Update `0x10369590` / clear `0x10367d90` → setter `0x10360e00` | 激活设 `interval+1`；特定中断设 `interval`；clear 设 `max(interval,param)`；自然结束不重设 |
 | `tank_throw_min_interval` | —— | —— | 与上一项不是同一控制点 | 两项常被写成同一个东西，实际分开 |
 | `tank_throw_allow_range` | —— | —— | 资格距离门 | 与「执行能力门」不同 |
 | `z_tank_throw_fail_interval` | —— | —— | 失败间隔 | 不覆盖所有失败 |
@@ -60,14 +62,14 @@
 
 ## 2. PC01–PC26 参数映射
 
-项目早期为 26 个「可控制的参数/能力」建立了映射，编号 PC01–PC26，并拆成 30 个控制单元。原始表在 `indexes/parameter-control/parameter-behavior-map.json`，解读在 `docs/parameter-control-research.md`。
+早期研究将 26 个可控制的参数或能力按 PC01–PC26 编号，再拆为 30 个控制单元。
 
 **这 26 项是研究映射，不等于产品功能。** 当前接入情况（v2.2.8）：
 
 | 状态 | 数量 | 举例 |
 |---|---:|---|
 | 菜单已接入 | 7 | PC01、PC02、PC08、PC10、PC16、PC17 |
-| 未接入但 ConVar 可读写 | 若干 | 见 [参数参考](../../reference/api/convars.md) |
+| 未接入但 ConVar 可读写 | 若干 | 见 [参数参考](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/reference/api/convars.md) |
 | 未接入且需要窄干预 | 若干 | PC05（前摇）、PC07（起拳 range）、PC06（首见优先投石） |
 
 关键区分：
@@ -81,7 +83,7 @@
 
 ## 3. 公开 Hook / native 的能力边界
 
-这是「插件为什么做不到某些事」的直接原因。完整表在 `interfaces.md` 第四节，摘要：
+以下是影响插件能力的主要公开接口。
 
 | 入口 | 能控制什么 | **不能**据此宣称什么 |
 |---|---|---|
@@ -112,7 +114,7 @@
 | `SessionState.TanksDisabled` | bool | 阶段禁用标志 |
 | `SessionOptions.cm_TankLimit` | int | 数量门 |
 
-脚本逐分支账本：`indexes/tankrun-script-branches.json`；源码：`evidence/packages/update/scripts/vscripts/tankrun.decoded.nut`。
+原版脚本与原生实现的验证范围分别见[静态结论](../verified-findings.md)。
 
 **没有运行时加载来源证明。** 字段存在只说明有这几个名字，不说明是哪个版本、有没有被服务器覆盖。
 

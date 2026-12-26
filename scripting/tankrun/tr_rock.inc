@@ -73,10 +73,33 @@ void TR_InstallFirstRockClawGate()
     g_cvTankThrowForce = FindConVar("z_tank_throw_force");
     g_cvTankThrowLeadFactor = FindConVar("tank_throw_lead_time_factor");
 
+    // GameData load errors can abort the calling callback. Keep the optional
+    // native gate outside OnPluginStart, including the parse/load race.
+    RequestFrame(TR_LoadFirstRockGate);
+}
+
+public void TR_LoadFirstRockGate(any unused)
+{
+    char path[PLATFORM_MAX_PATH];
+    BuildPath(Path_SM, path, sizeof(path), "gamedata/tankrun_firstrock.txt");
+    if (!FileExists(path))
+    {
+        TR_Log("首石 gamedata 缺失，保留输入、动画和命中保护");
+        return;
+    }
+    SMCParser parser = new SMCParser();
+    int line;
+    SMCError result = parser.ParseFile(path, line);
+    delete parser;
+    if (result != SMCError_Okay)
+    {
+        TR_Log("首石 gamedata 解析失败 行=%d 错误=%d，保留输入、动画和命中保护", line, result);
+        return;
+    }
     bool enabled;
     if (GetFeatureStatus(FeatureType_Native, "DynamicDetour.DynamicDetour") == FeatureStatus_Available)
     {
-        GameData data = new GameData("tankrun_firstrock");
+        GameData data = LoadGameConfigFile("tankrun_firstrock");
         if (data != null)
         {
             Address primary = data.GetMemSig("TankRun::CTankClaw::PrimaryAttack");
@@ -178,27 +201,20 @@ bool TR_HasNativeRockInFlight(int tank)
     {
         return true;
     }
-    int rockRef = g_iTankRockLastRef[tank];
-    if (rockRef != 0 && rockRef != INVALID_ENT_REFERENCE)
-    {
-        int rockEnt = EntRefToEntIndex(rockRef);
-        float elapsed = GetEngineTime() - g_fTankRockReleaseClock[tank];
-        if (rockEnt > MaxClients && IsValidEntity(rockEnt) && elapsed >= 0.0 && elapsed <= TR_ROCK_SETTLE_MAX_AGE)
-        {
-            char cls[24];
-            if (GetEntityClassname(rockEnt, cls, sizeof(cls)) && StrEqual(cls, "tank_rock"))
-            {
-                return true;
-            }
-        }
-        g_iTankRockLastRef[tank] = INVALID_ENT_REFERENCE;
-    }
+    return TR_GuardedRocks(tank);
+}
+
+bool TR_HasOwnedProjectile(int client)
+{
+    int rock = -1;
+    while ((rock = FindEntityByClassname(rock, "tank_rock")) != -1)
+        if (TR_BaitRockGetThrower(rock) == client) return true;
     return false;
 }
 
 // 满员轮换投石/石头结算保护接口（原版路径）。
-// 依赖说明：精确的引擎原生投石中断与石头结算临界判定待 ULTRA REA 研究结论接入后替换内部实现；
-// 当前保守守卫覆盖：(1) 投石激活/起手/硬直恢复阶段；(2) 该 Tank 已离手且仍在飞行的 tank_rock 实体未 Detonate/销毁期间（设 15s 安全上界防死锁）。
+// 依赖说明：精确的引擎原生投石中断与石头结算临界判定尚需实测；
+// 当前保守守卫覆盖：(1) 投石激活/起手/硬直恢复阶段；(2) 该 Tank 已离手且仍在飞行的 tank_rock 实体未 Detonate/销毁期间（配对记录有时限，仍可查到归属的实体另行避让）。
 bool TR_IsNativeTankRockProtected(int tank, char[] reason = "", int reasonLen = 0)
 {
     if (tank < 1 || tank > MaxClients || !TR_IsTankClient(tank))
@@ -216,21 +232,10 @@ bool TR_IsNativeTankRockProtected(int tank, char[] reason = "", int reasonLen = 
         if (reasonLen > 0) strcopy(reason, reasonLen, "原石等待当帧命中结算");
         return true;
     }
-    int rockRef = g_iTankRockLastRef[tank];
-    if (rockRef != 0 && rockRef != INVALID_ENT_REFERENCE)
+    if (TR_GuardedRocks(tank) || TR_HasOwnedProjectile(tank))
     {
-        int rockEnt = EntRefToEntIndex(rockRef);
-        float elapsed = GetEngineTime() - g_fTankRockReleaseClock[tank];
-        if (rockEnt > MaxClients && IsValidEntity(rockEnt) && elapsed >= 0.0 && elapsed <= TR_ROCK_SETTLE_MAX_AGE)
-        {
-            char cls[24];
-            if (GetEntityClassname(rockEnt, cls, sizeof(cls)) && StrEqual(cls, "tank_rock"))
-            {
-                if (reasonLen > 0) strcopy(reason, reasonLen, "原版石头飞行待结算保护");
-                return true;
-            }
-        }
-        g_iTankRockLastRef[tank] = INVALID_ENT_REFERENCE;
+        if (reasonLen > 0) strcopy(reason, reasonLen, "原版石头飞行待结算保护");
+        return true;
     }
     return false;
 }
@@ -251,6 +256,84 @@ void TR_Rock_OnEntityDestroyed(int entity)
     }
 }
 
+// Independent of pose, pending, glow and the optional pairing UI. Only Animation_Post
+// issues a receipt. A later confirmed attempt replaces it, never a mere activation.
+enum struct TR_ThrowReceipt
+{
+    int serial;
+    int uid;
+    int life;
+    int abilityRef;
+    float at;
+    bool first;
+}
+
+TR_ThrowReceipt g_ThrowReceipt[MAXPLAYERS + 1];
+int g_ThrowSerial;
+
+void TR_ForgetThrow(int tank)
+{
+    g_ThrowReceipt[tank].serial = 0;
+    TR_PairCancelNative(tank);
+}
+
+bool TR_ConfirmedThrow(int tank)
+{
+    return g_ThrowReceipt[tank].serial != 0 && TR_IsAiTank(tank)
+        && g_ThrowReceipt[tank].uid == GetClientUserId(tank)
+        && g_ThrowReceipt[tank].life == TR_ThrowLife(tank);
+}
+
+int TR_ThrowAbilityRef(int tank)
+{
+    if (!HasEntProp(tank, Prop_Send, "m_customAbility")) return 0;
+    int ent = GetEntPropEnt(tank, Prop_Send, "m_customAbility");
+    return ent > MaxClients && IsValidEntity(ent) ? EntIndexToEntRef(ent) : 0;
+}
+
+void TR_ConfirmThrow(int tank, float now)
+{
+    g_ThrowReceipt[tank].serial = ++g_ThrowSerial;
+    g_ThrowReceipt[tank].uid = GetClientUserId(tank);
+    g_ThrowReceipt[tank].life = TR_ThrowLife(tank);
+    g_ThrowReceipt[tank].at = now;
+    g_ThrowReceipt[tank].abilityRef = TR_ThrowAbilityRef(tank);
+    g_ThrowReceipt[tank].first = TR_FirstRockEnabled() && !g_bTankFirstRockDone[tank] && !g_bTankStrategyOff[tank];
+    TR_PairBeginNative(tank);
+}
+
+// Take once before any callback or cleanup. Never infer a long cooldown from
+// the passage of time or read a later attempt's activation timer.
+bool TR_TakeFirstAttempt(int tank)
+{
+    bool eligible = TR_ConfirmedThrow(tank) && g_ThrowReceipt[tank].first
+        && TR_FirstRockEnabled() && !g_bTankFirstRockDone[tank] && !g_bTankStrategyOff[tank];
+    g_ThrowReceipt[tank].serial = 0;
+    return eligible;
+}
+
+void TR_ExpireThrow(int tank, float now)
+{
+    if (g_ThrowReceipt[tank].serial == 0) return;
+    if (!TR_ConfirmedThrow(tank))
+    {
+        TR_ForgetThrow(tank);
+        return;
+    }
+    if (now - g_ThrowReceipt[tank].at <= TR_ROCK_WINDUP_LIMIT) return;
+    bool first = TR_TakeFirstAttempt(tank);
+    g_iStatActivationNoRelease++;
+    TR_TraceEvent("投石可观测失败：Tank#%d 激活后 %.2f 秒内没有离手后回调", tank, TR_ROCK_WINDUP_LIMIT);
+    int ability = g_ThrowReceipt[tank].abilityRef;
+    float remaining = first && ability && ability == TR_ThrowAbilityRef(tank)
+        ? TR_GetThrowAbilityCooldownRemaining(tank, now) : 0.0;
+    if (remaining > 5.0 && remaining <= TR_NUMERIC_MAX)
+    {
+        TR_Log("首石激活无离手且能力进入长冷却（方案1b）：Tank#%d userid=%d，解锁近战防木桩", tank, GetClientUserId(tank));
+        TR_CloseRockWindow(tank, false, "激活未离手且原生冷却已锁定", true);
+    }
+}
+
 void TR_OnRockCancelled(int tank, const char[] reason)
 {
     if (tank <= 0 || tank > MaxClients) return;
@@ -262,15 +345,18 @@ void TR_OnRockCancelled(int tank, const char[] reason)
         // 方案1b：尚未起手扔饼前遭遇硬直不消耗首石资格，继续保持锁拳等待落地后扔饼。
         return;
     }
+    // activating/animationRequested can refer to a later, unconfirmed try.
+    bool first = g_fTankPendingActivation[tank] > 0.0
+        && g_fTankPendingActivation[tank] == g_ThrowReceipt[tank].at && TR_TakeFirstAttempt(tank);
     g_iStatThrowStaggerCancel++;
     TR_EndRockWindup(tank, now, reason, false);
-    if (!g_bTankFirstRockDone[tank])
+    if (first)
     {
         // 方案1b：已触发 CThrow 起手后遭硬直打断，原生已进入长冷却（Tank Run 为 999999s），视为首石消耗并解锁近战防木桩。
         TR_CloseRockWindow(tank, false, reason, true);
         TR_Log("首石起手遭硬直打断（方案1b）：Tank#%d userid=%d，解锁近战防冷却木桩", tank, GetClientUserId(tank));
     }
-    if (g_cvRockCancelClearStamina != null && g_cvRockCancelClearStamina.BoolValue
+    if (!TR_StockThrows() && g_cvRockCancelClearStamina != null && g_cvRockCancelClearStamina.BoolValue
         && TR_IsAiTank(tank))
     {
         if (HasEntProp(tank, Prop_Send, "m_flStamina"))
@@ -278,7 +364,7 @@ void TR_OnRockCancelled(int tank, const char[] reason)
         else if (HasEntProp(tank, Prop_Data, "m_flStamina"))
             SetEntPropFloat(tank, Prop_Data, "m_flStamina", 0.0);
     }
-    TR_LogEvent("投石被硬直/异常取消：Tank#%d 原因=%s stamina=%.1f", tank, reason, TR_GetTankStamina(tank));
+    TR_TraceEvent("投石被硬直/异常取消：Tank#%d 原因=%s stamina=%.1f", tank, reason, TR_GetTankStamina(tank));
 }
 
 public void L4D2_OnStagger_Post(int client, int source)
@@ -333,22 +419,23 @@ void TR_StartRockWindow(int tank, const char[] reason)
     float spawnAge = g_fTankSpawnTime[tank] > 0.0 ? now - g_fTankSpawnTime[tank] : 99.0;
     if ((StrEqual(diff, "Easy", false) || StrEqual(diff, "Normal", false)) && spawnAge < 10.0)
     {
-        TR_LogEvent("首石窗口提示：当前难度=%s 且出生仅 %.1f 秒，引擎开局 10 秒禁投门可能延迟原版起手（近距极速首石可绕过，Tank#%d）",
+        TR_TraceEvent("首石窗口提示：当前难度=%s 且出生仅 %.1f 秒，引擎开局 10 秒禁投门可能延迟原版起手（近距极速首石可绕过，Tank#%d）",
             diff, spawnAge, tank);
     }
     if (timeout > 0.0)
     {
-        TR_LogEvent("首石窗口开启 客户端#%d（%s）超时 %.1f 秒 绝对上限 %.1f 秒", tank, reason,
+        TR_TraceEvent("首石窗口开启 客户端#%d（%s）超时 %.1f 秒 绝对上限 %.1f 秒", tank, reason,
             timeout, g_fTankRockAbsoluteDeadline[tank] - now);
     }
     else
     {
-        TR_LogEvent("首石窗口开启 客户端#%d（%s）超时=禁用（方案1b）", tank, reason);
+        TR_TraceEvent("首石窗口开启 客户端#%d（%s）超时=禁用（方案1b）", tank, reason);
     }
 }
 
 void TR_CloseRockWindow(int tank, bool success, const char[] reason, bool markDone = true)
 {
+    g_ThrowReceipt[tank].first = false;
     bool wasOpen = g_bTankRockWindow[tank];
     bool wasPending = !g_bTankFirstRockDone[tank];
     if (markDone)
@@ -371,13 +458,13 @@ void TR_CloseRockWindow(int tank, bool success, const char[] reason, bool markDo
     }
     if (wasOpen || wasPending)
     {
-        TR_LogEvent("首石状态结束 客户端#%d 成功=%s（%s）", tank, success ? "是" : "否", reason);
+        TR_TraceEvent("首石状态结束 客户端#%d 成功=%s（%s）", tank, success ? "是" : "否", reason);
     }
 }
 
 bool TR_FirstRockEnabled()
 {
-    return TR_FeatureEnabled() && !g_bRoundEnded && g_cvFirstRock.BoolValue && g_cvRockEnabled.BoolValue
+    return TR306_IsConfigured() && TR_FeatureEnabled() && !g_bRoundEnded && g_cvFirstRock.BoolValue && g_cvRockEnabled.BoolValue
         && g_cvRockTypes.IntValue != 0
         && (g_cvAiAbilities == null || g_cvAiAbilities.BoolValue);
 }
@@ -517,6 +604,13 @@ public void L4D_OnDoAnimationEvent_Post(int client, int event, int variantParam)
     {
         // CThrow emits this only after passing its initial eligibility gates.
         float now = GetGameTime();
+        TR_ConfirmThrow(client, now);
+        // Stock activation is never vetoed. Count only a real animation.
+        if (g_ThrowReceipt[client].first)
+        {
+            if (!g_bTankRockWindow[client]) TR_StartRockWindow(client, "原版动画");
+            g_iTankRockAttempts[client]++;
+        }
         g_fTankPendingActivation[client] = now;
         float quickDt = GetEngineTime() - g_fTankQuickInjectedAt[client];
         if (g_fTankQuickInjectedAt[client] > 0.0 && quickDt >= 0.0 && quickDt <= 0.25)
@@ -574,6 +668,7 @@ public void L4D_OnDoAnimationEvent_Post(int client, int event, int variantParam)
 public void L4D_OnDoAnimationEvent_PostHandled(int client, int event, int variantParam)
 {
     if (!TR_AttackControlsActive(client) || event != view_as<int>(PLAYERANIMEVENT_ROCK_THROW)) return;
+    TR_PairCancelNative(client);
     g_RockMotion[client].animationRequested = false;
     g_RockMotion[client].activating = false;
     g_fTankPendingActivation[client] = 0.0;
@@ -627,7 +722,7 @@ void TR_UpdateFirstRockWindow(int tank, float now)
         if (g_fTankRockPausedAt[tank] == 0.0)
         {
             g_fTankRockPausedAt[tank] = now;
-            TR_LogEvent("首石等待落地：Tank#%d userid=%d", tank, GetClientUserId(tank));
+            TR_TraceEvent("首石等待落地：Tank#%d userid=%d", tank, GetClientUserId(tank));
         }
         return;
     }
@@ -647,7 +742,7 @@ void TR_UpdateFirstRockWindow(int tank, float now)
             if (g_fTankRockHardDeadline[tank] > g_fTankRockAbsoluteDeadline[tank])
                 g_fTankRockHardDeadline[tank] = g_fTankRockAbsoluteDeadline[tank];
         }
-        TR_LogEvent("首石落地恢复：Tank#%d userid=%d", tank, GetClientUserId(tank));
+        TR_TraceEvent("首石落地恢复：Tank#%d userid=%d", tank, GetClientUserId(tank));
     }
     if (now >= g_fTankRockHardDeadline[tank] || now >= g_fTankRockDeadline[tank])
     {
@@ -671,15 +766,10 @@ void TR_UpdateRockWindows()
             TR_BaitRockCancelWindup(i);
             g_fTankPendingActivation[i] = 0.0;
             g_RockMotion[i].windupUntil = 0.0;
+            TR_PairCancelNative(i);
             TR_Glow_EndNativeThrow(i);
-            g_iStatActivationNoRelease++;
-            TR_LogEvent("投石可观测失败：Tank#%d 激活后 %.2f 秒内没有离手后回调", i, TR_ROCK_WINDUP_LIMIT);
-            if (TR_IsAiTank(i) && !g_bTankFirstRockDone[i] && TR_GetThrowAbilityCooldownRemaining(i, now) > 5.0)
-            {
-                TR_Log("首石激活无离手且能力进入长冷却（方案1b）：Tank#%d userid=%d，解锁近战防木桩", i, GetClientUserId(i));
-                TR_CloseRockWindow(i, false, "激活未离手且原生冷却已锁定", true);
-            }
         }
+        TR_ExpireThrow(i, now);
 
         if (!TR_IsTankClient(i))
         {
@@ -779,10 +869,10 @@ bool TR_TryQuickFirstRock(int tank, float now, bool triedPunch, int &buttons, fl
         return false;
     }
 
-    // 1) 不抢截原生可投距离（>= tank_throw_allow_range）：非紧急禁拳态优先让位原生 ThrowRockAimHelper 分支 A+B
-    float allowRange = g_cvTankThrowAllowRange != null ? g_cvTankThrowAllowRange.FloatValue : 250.0;
-    if (allowRange < 50.0) allowRange = 250.0;
-    if (!triedPunch && dist >= allowRange)
+    // 仅控制极速辅助让位时机。保留小值时的近距直通，不把 250 写回引擎。
+    float graceStart = g_cvTankThrowAllowRange != null ? g_cvTankThrowAllowRange.FloatValue : 250.0;
+    if (graceStart < 50.0) graceStart = 250.0;
+    if (!triedPunch && dist >= graceStart)
     {
         if (g_fTankQuickAllowBandSince[tank] <= 0.0)
             g_fTankQuickAllowBandSince[tank] = now;
@@ -852,8 +942,10 @@ bool TR_TryQuickFirstRock(int tank, float now, bool triedPunch, int &buttons, fl
     if (now >= g_fTankNextQuickThrowLog[tank])
     {
         g_fTankNextQuickThrowLog[tank] = now + 1.0;
+        if (!g_iStatQuickFirstRock && g_bTankQuickPulseOff[tank])
+            TR_Audit("event=tr306_quick slot=%d distance=%.1f attack2=1", tank, dist);
         g_iStatQuickFirstRock++;
-        TR_LogEvent("极速首石触发：Tank#%d userid=%d 目标=#%d 距离=%.0f（%s）",
+        TR_TraceEvent("极速首石触发：Tank#%d userid=%d 目标=#%d 距离=%.0f（%s）",
             tank, GetClientUserId(tank), target, dist, triedPunch ? "试图出拳被锁" : "刷新/落地近距");
     }
     return true;
@@ -989,7 +1081,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float move[
     TR_EnsureRockPostThinkHook(client);
     float now = GetGameTime();
     bool changed = TR_ControlRockCmd(client, now, move, angles);
-    if (g_bQuickFirstRockThrow[client] && TR_IsTankThrowPending(client))
+    if (TR_FirstRockEnabled() && g_cvFirstRockQuickThrow.BoolValue && g_bQuickFirstRockThrow[client] && TR_IsTankThrowPending(client))
     {
         // 等效原生 Locomotion->Stop("Throwing rock")：防止极速首石前摇期间继续前冲滑入近身回拉区
         if (move[0] != 0.0 || move[1] != 0.0)
@@ -1063,7 +1155,7 @@ void TR_UpdateFirstContact(int tank, bool earlyCommand = false)
     }
     g_bTankFirstContact[tank] = true;
     g_fTankFirstContactTime[tank] = now;
-    TR_LogEvent("首次接敌 客户端#%d → 幸存者#%d", tank, survivor);
+    TR_TraceEvent("首次接敌 客户端#%d → 幸存者#%d", tank, survivor);
     TR_StartRockWindow(tank, "首次接敌");
 }
 
@@ -1133,7 +1225,7 @@ bool TR_IsSurvivorBiled(int client)
 
 int TR_SelectStrategyTarget(int tank, int curTarget = 0)
 {
-    TR_TargetMode mode = view_as<TR_TargetMode>(g_cvTargetMode.IntValue);
+    TR_TargetMode mode = TR_ProfileTarget(tank);
     if (mode == TRT_NATIVE)
     {
         return 0;
@@ -1247,15 +1339,16 @@ public Action L4D2_OnChooseVictim(int specialInfected, int &curTarget)
     g_iTankChosenTarget[specialInfected] = curTarget;
     float now = GetGameTime();
     g_fTankChosenTime[specialInfected] = now;
-    bool logDecision = now >= g_fTankNextVictimTrace[specialInfected];
+    bool logDecision = TR_Tracing() && now >= g_fTankNextVictimTrace[specialInfected];
     if (logDecision)
     {
         g_fTankNextVictimTrace[specialInfected] = now + 1.0;
-        TR_LogEvent("目标选择 forward：Tank#%d 当前目标=%d 策略=%d 机枪手=%d 目标胆汁=%d",
+        TR_TraceEvent("目标选择 forward：Tank#%d 当前目标=%d 策略=%d 机枪手=%d 目标胆汁=%d",
             specialInfected, curTarget, g_cvTargetMode.IntValue,
             TR_FindMountedGunSurvivor(), TR_IsSurvivorBiled(curTarget) ? 1 : 0);
     }
 
+    if (TR_StockThrows()) return Plugin_Continue;
     int desired = TR_SelectStrategyTarget(specialInfected, curTarget);
     if (desired <= 0 || desired == curTarget)
     {
@@ -1265,7 +1358,7 @@ public Action L4D2_OnChooseVictim(int specialInfected, int &curTarget)
     g_iTankChosenTarget[specialInfected] = desired;
     if (logDecision)
     {
-        TR_LogEvent("目标策略覆盖：Tank#%d 目标 %d → %d（插件策略）", specialInfected, previousTarget, desired);
+        TR_TraceEvent("目标策略覆盖：Tank#%d 目标 %d → %d（插件策略）", specialInfected, previousTarget, desired);
     }
     return Plugin_Changed;
 }
@@ -1279,6 +1372,19 @@ public Action L4D_OnCThrowActivate(int ability)
     }
     int tank = TR_TankFromThrowAbility(ability);
     g_iStatThrowActivate++;
+    // Restore only the rc.4 view preparation. No extra veto, attempt or timer.
+    if (TR_StockThrows())
+    {
+        if (tank > 0 && TR_AttackControlsActive(tank))
+        {
+            float quickDt = GetEngineTime() - g_fTankQuickInjectedAt[tank];
+            if (g_fTankQuickInjectedAt[tank] > 0.0 && quickDt >= 0.0 && quickDt <= 0.25)
+                g_bQuickFirstRockThrow[tank] = true;
+            if (!g_RockMotion[tank].locked && !TR_InRockPhase(tank, GetGameTime()))
+                TR_BeginRockActivation(tank);
+        }
+        return Plugin_Continue;
+    }
 
     if (!g_cvRockEnabled.BoolValue || (TR_AttackControlsActive(tank) && g_cvRockTypes.IntValue == 0))
     {
@@ -1287,7 +1393,7 @@ public Action L4D_OnCThrowActivate(int ability)
         {
             g_iTankBlockedCount[tank]++;
         }
-        TR_LogEvent("投石被拦截：%s（ability=%d tank=%d）", g_cvRockEnabled.BoolValue ? "未选投石动作" : "总开关关闭", ability, tank);
+        TR_TraceEvent("投石被拦截：%s（ability=%d tank=%d）", g_cvRockEnabled.BoolValue ? "未选投石动作" : "总开关关闭", ability, tank);
         return Plugin_Handled;
     }
 
@@ -1301,12 +1407,19 @@ public Action L4D_OnCThrowActivate(int ability)
             {
                 g_iStatDelayedBlocked++;
                 g_iTankBlockedCount[tank]++;
-                TR_LogEvent("投石被拦截：插件最小间隔（Tank#%d 距上次 %.1f 秒 < %.1f 秒）",
+                TR_TraceEvent("投石被拦截：插件最小间隔（Tank#%d 距上次 %.1f 秒 < %.1f 秒）",
                     tank, since, minDelay);
                 return Plugin_Handled;
             }
         }
         float now = GetGameTime();
+        if (TR_ProfileDelay(tank, ability, now))
+        {
+            g_iStatDelayedBlocked++;
+            g_iTankBlockedCount[tank]++;
+            TR_TraceEvent("近战型延后投石：Tank#%d", tank);
+            return Plugin_Handled;
+        }
         g_fTankLastThrowAttempt[tank] = now;
         float quickDt = GetEngineTime() - g_fTankQuickInjectedAt[tank];
         if (g_fTankQuickInjectedAt[tank] > 0.0 && quickDt >= 0.0 && quickDt <= 0.25)
@@ -1323,7 +1436,7 @@ public Action L4D_OnCThrowActivate(int ability)
                 g_iTankRockAttempts[tank]++;
                 g_iTankOverrides[tank]++;
                 g_iStatOverrides++;
-                TR_LogEvent("首石原版激活尝试：Tank#%d userid=%d ability=%d 次数=%d",
+                TR_TraceEvent("首石原版激活尝试：Tank#%d userid=%d ability=%d 次数=%d",
                     tank, GetClientUserId(tank), ability, g_iTankRockAttempts[tank]);
             }
         }
@@ -1331,7 +1444,7 @@ public Action L4D_OnCThrowActivate(int ability)
 
     if (TR_AttackControlsActive(tank) && !g_RockMotion[tank].locked && !TR_InRockPhase(tank, GetGameTime()))
         TR_BeginRockActivation(tank);
-    TR_LogEvent("投石激活：ability=%d tank=%d", ability, tank);
+    TR_TraceEvent("投石激活：ability=%d tank=%d", ability, tank);
     return Plugin_Continue;
 }
 
@@ -1345,11 +1458,11 @@ public void L4D_OnCThrowActivate_Post(int ability)
     if (g_fTankPendingActivation[tank] > 0.0 && now - g_fTankPendingActivation[tank] <= GetTickInterval())
     {
         TR_Glow_UpdateNativeTank(tank);
-        TR_LogEvent("投石能力发出原版动画请求：Tank#%d userid=%d ability=%d", tank, GetClientUserId(tank), ability);
+        TR_TraceEvent("投石能力发出原版动画请求：Tank#%d userid=%d ability=%d", tank, GetClientUserId(tank), ability);
     }
     else
     {
-        TR_LogEvent("投石能力后回调未观察到原版动画请求：Tank#%d userid=%d ability=%d", tank, GetClientUserId(tank), ability);
+        TR_TraceEvent("投石能力后回调未观察到原版动画请求：Tank#%d userid=%d ability=%d", tank, GetClientUserId(tank), ability);
     }
 }
 
@@ -1386,7 +1499,7 @@ public Action L4D2_OnSelectTankAttackPre(int client, int &sequence)
         && g_fTankLastActivityTime[client] >= g_fTankNextThrowTrace[client])
     {
         g_fTankNextThrowTrace[client] = g_fTankLastActivityTime[client] + 1.0;
-        TR_LogEvent("动作选择：Tank#%d 选择投石动作 %d", client, sequence);
+        TR_TraceEvent("动作选择：Tank#%d 选择投石动作 %d", client, sequence);
     }
     return result;
 }
@@ -1400,7 +1513,7 @@ void TR_LogNativeRockReleasePose(int tank, int rock, const float origin[3])
     int attachment = LookupEntityAttachment(tank, "debris");
     float handOffset = attachment > 0 && GetEntityAttachment(tank, attachment, hand, angles)
         ? GetVectorDistance(origin, hand) : -1.0;
-    TR_LogEvent("原版投石帧：Tank=%d userid=%d rock=%d activity=%d seq=%d cycle=%.3f 离手点与附件距离=%.1f",
+    TR_TraceEvent("原版投石帧：Tank=%d userid=%d rock=%d activity=%d seq=%d cycle=%.3f 离手点与附件距离=%.1f",
         tank, GetClientUserId(tank), rock, g_iTankRockThrowActivity[tank], sequence, cycle, handOffset);
 }
 
@@ -1412,27 +1525,31 @@ public Action L4D_TankRock_OnRelease(int tank, int rock, float vecPos[3], float 
         return Plugin_Continue;
     }
 
-    TR_BaitRockOnReleasePre(tank, rock, vecPos);
+    TR_ReleaseCapture(tank, rock);
 
-    int who = 0;
-    float dist = TR_NearestSurvivorDistance(vecPos, who);
-    float speed = SquareRoot(vecVel[0] * vecVel[0] + vecVel[1] * vecVel[1] + vecVel[2] * vecVel[2]);
-    TR_LogEvent("投石释放前：Tank=%d rock=%d pos=(%.1f, %.1f, %.1f) 速度=%.0f 原版向量=(%.1f,%.1f,%.1f) 最近幸存者=%d 距离=%.0f",
-        tank, rock, vecPos[0], vecPos[1], vecPos[2], speed, vecVel[0], vecVel[1], vecVel[2], who, dist);
+    if (TR_Tracing())
+    {
+        int who = 0;
+        float dist = TR_NearestSurvivorDistance(vecPos, who);
+        float speed = SquareRoot(vecVel[0] * vecVel[0] + vecVel[1] * vecVel[1] + vecVel[2] * vecVel[2]);
+        TR_TraceEvent("投石释放前：Tank=%d rock=%d pos=(%.1f, %.1f, %.1f) 速度=%.0f 原版向量=(%.1f,%.1f,%.1f) 最近幸存者=%d 距离=%.0f",
+            tank, rock, vecPos[0], vecPos[1], vecPos[2], speed, vecVel[0], vecVel[1], vecVel[2], who, dist);
 
-    TR_LogNativeRockReleasePose(tank, rock, vecPos);
+        TR_LogNativeRockReleasePose(tank, rock, vecPos);
+    }
     if (!TR_IsAiTank(tank)) return Plugin_Continue;
     bool directionChanged = TR_AttackControlsActive(tank) && TR_ApplyRockReleaseDirection(tank, vecVel);
     float scale = g_cvRockForceScale.FloatValue;
     if (scale > 0.0 && FloatAbs(scale - 1.0) > 0.001)
     {
         ScaleVector(vecVel, scale);
-        TR_LogEvent("投石力度倍率：%.2f（新速度约 %.0f）", scale, GetVectorLength(vecVel));
+        TR_TraceEvent("投石力度倍率：%.2f（新速度约 %.0f）", scale, GetVectorLength(vecVel));
         return Plugin_Changed;
     }
     return directionChanged ? Plugin_Changed : Plugin_Continue;
 }
 
+int g_TR306Releases;
 public void L4D_TankRock_OnRelease_Post(int tank, int rock, const float vecPos[3],
     const float vecAng[3], const float vecVel[3], const float vecRot[3])
 {
@@ -1440,47 +1557,28 @@ public void L4D_TankRock_OnRelease_Post(int tank, int rock, const float vecPos[3
     {
         return;
     }
-    char classname[32], model[PLATFORM_MAX_PATH];
-    bool liveRock = rock > MaxClients && IsValidEntity(rock)
-        && GetEntityClassname(rock, classname, sizeof(classname)) && StrEqual(classname, "tank_rock");
-    if (TR_IsTankClient(tank))
+    // Observe only. No additional target selection, retiming or projectile writes.
+    if (g_TR306Releases < 40 && tank > 0 && tank <= MaxClients && TR_ConfirmedThrow(tank))
     {
-        if (liveRock && GetVectorLength(vecVel) > 0.0) TR_BaitRockReleased(-1, tank, rock, vecPos);
-        TR_BaitRockCancelWindup(tank);
-        g_fTankPendingActivation[tank] = 0.0;
-        TR_Glow_EndNativeThrow(tank);
-        if (TR_AttackControlsActive(tank))
-        {
-            TR_EndRockWindup(tank, GetGameTime(), liveRock ? "真实离手" : "释放未确认", liveRock);
-        }
-        if (liveRock)
-        {
-            g_iTankReleaseCount[tank]++;
-            g_fTankLastRelease[tank] = GetGameTime();
-            g_iTankRockLastRef[tank] = EntIndexToEntRef(rock);
-            g_fTankRockReleaseClock[tank] = GetEngineTime();
-            if (g_bTankRockWindow[tank] || !g_bTankFirstRockDone[tank])
-            {
-                TR_Log("严格首石离手：Tank#%d userid=%d rock=%d，解除禁拳", tank, GetClientUserId(tank), rock);
-                TR_CloseRockWindow(tank, true, "原生离手并确认石头实体", true);
-            }
-        }
+        g_TR306Releases++;
+        TR_Audit("event=tr306_rc4 slot=%d serial=%d first=%d quick=%d mode=%d locked=%d scale=%.3f speed=%.2f lead=%.3f force=%.1f",
+            tank, g_ThrowReceipt[tank].serial, g_ThrowReceipt[tank].first, g_bQuickFirstRockThrow[tank],
+            g_RockMotion[tank].viewMode, g_RockMotion[tank].locked, g_cvRockForceScale.FloatValue, GetVectorLength(vecVel),
+            g_cvTankThrowLeadFactor != null ? g_cvTankThrowLeadFactor.FloatValue : 0.5,
+            g_cvTankThrowForce != null ? g_cvTankThrowForce.FloatValue : 800.0);
     }
-    TR_BaitRockOnReleasePostCleanup(rock);
-    if (!liveRock)
-    {
-        TR_Log("投石释放后未确认石头实体：Tank=%d rock=%d class=%s", tank, rock, classname);
-        return;
-    }
-    g_iStatReleases++;
-    if (HasEntProp(rock, Prop_Data, "m_ModelName")) GetEntPropString(rock, Prop_Data, "m_ModelName", model, sizeof(model));
-    float speed = SquareRoot(vecVel[0] * vecVel[0] + vecVel[1] * vecVel[1] + vecVel[2] * vecVel[2]);
-    TR_LogEvent("投石释放后：Tank=%d rock=%d 最终速度=%.0f 向量=(%.1f,%.1f,%.1f) entref=%d model=%s",
-        tank, rock, speed, vecVel[0], vecVel[1], vecVel[2], EntIndexToEntRef(rock), model);
+    // Callback velocity describes the request. Observe actual movement instead.
+    TR_ReleaseConfirm(tank, rock, vecPos);
 }
 
 public void L4D_TankRock_OnDetonate(int tank, int rock)
 {
+    int ref = TR_PairRockRef(rock);
+    if (!ref) return;
+    int owner = TR_BaitRockGetThrower(rock);
+    if (tank > 0 && owner > 0 && tank != owner) return;
+    TR_ReleaseImpact(tank, rock, true);
+    TR_PairDetonate(rock);
     TR_BaitRockDetonate(tank, rock);
     TC_CombatOnRockDetonate(rock);
     if (!TR_FeatureEnabled())
@@ -1492,11 +1590,11 @@ public void L4D_TankRock_OnDetonate(int tank, int rock)
     {
         float elapsed = GetEngineTime() - g_fTankRockReleaseClock[tank];
         if (elapsed >= 0.0 && elapsed <= 0.10)
-            TR_Log("投石离手后立即碰撞：Tank=%d rock=%d entref=%d 耗时=%.3f 秒",
+            TR_TraceEvent("投石离手后立即碰撞：Tank=%d rock=%d entref=%d 耗时=%.3f 秒",
                 tank, rock, g_iTankRockLastRef[tank], elapsed);
         g_iTankRockLastRef[tank] = INVALID_ENT_REFERENCE;
     }
-    TR_LogEvent("投石爆炸/落地：Tank=%d rock=%d", tank, rock);
+    TR_TraceEvent("投石爆炸/落地：Tank=%d rock=%d ref=%d thrower=%d", tank, rock, ref, owner);
 }
 
 // ---------------------------------------------------------------- 拳击事件
@@ -1519,7 +1617,7 @@ public void L4D_TankClaw_DoSwing_Pre(int tank, int claw)
         g_fTankLastSwing[tank] = GetGameTime();
         TR_Bait_OnNativeSwingPre(tank, false);
     }
-    TR_LogEvent("拳击挥击开始：Tank#%d claw=%d 动作=%d", tank, claw, g_iTankLastActivity[tank]);
+    TR_TraceEvent("拳击挥击开始：Tank#%d claw=%d 动作=%d", tank, claw, g_iTankLastActivity[tank]);
 }
 
 public void L4D_TankClaw_DoSwing_Post(int tank, int claw)
@@ -1529,7 +1627,7 @@ public void L4D_TankClaw_DoSwing_Post(int tank, int claw)
         return;
     }
     TR_Bait_OnNativeSwingPost(tank, false);
-    TR_LogEvent("拳击挥击结束：Tank#%d claw=%d", tank, claw);
+    TR_TraceEvent("拳击挥击结束：Tank#%d claw=%d", tank, claw);
 }
 
 public void L4D_TankClaw_GroundPound_Pre(int tank, int claw)
@@ -1551,7 +1649,7 @@ public void L4D_TankClaw_GroundPound_Pre(int tank, int claw)
         g_fTankLastSwing[tank] = GetGameTime();
         TR_Bait_OnNativeSwingPre(tank, true);
     }
-    TR_LogEvent("砸地拳开始：Tank#%d claw=%d 动作=%d", tank, claw, g_iTankLastActivity[tank]);
+    TR_TraceEvent("砸地拳开始：Tank#%d claw=%d 动作=%d", tank, claw, g_iTankLastActivity[tank]);
 }
 
 public Action L4D_TankClaw_OnPlayerHit_Pre(int tank, int claw, int player)
@@ -1577,11 +1675,11 @@ public Action L4D_TankClaw_OnPlayerHit_Pre(int tank, int claw, int player)
     {
         g_iTankHitCount[tank]++;
     }
-    TR_LogEvent("拳击命中：Tank#%d → 玩家#%d", tank, player);
+    TR_TraceEvent("拳击命中：Tank#%d → 玩家#%d", tank, player);
 
     if (g_cvClawBlock.BoolValue)
     {
-        TR_LogEvent("拳击命中判定被阻挡（仅阻挡击退，不修改伤害）Tank#%d 玩家#%d", tank, player);
+        TR_TraceEvent("拳击命中判定被阻挡（仅阻挡击退，不修改伤害）Tank#%d 玩家#%d", tank, player);
         return Plugin_Handled;
     }
     return Plugin_Continue;
@@ -1594,7 +1692,7 @@ public void L4D_TankClaw_OnPlayerHit_Post(int tank, int claw, int player)
         return;
     }
     TR_Bait_OnNativePlayerHit(tank, player);
-    TR_LogEvent("拳击命中后：Tank#%d 玩家#%d", tank, player);
+    TR_TraceEvent("拳击命中后：Tank#%d 玩家#%d", tank, player);
 }
 
 // ---------------------------------------------------------------- 统计

@@ -1,0 +1,1 @@
+-game left4dead2 -insecure -console -ip 127.0.0.1 -port 27049 -play255 -tr263_f12 -tr263_f3 -tr263_runtime -tr263_probe -tr263_bridge -novid -skiploadingworkshopaddons +mm_basedir addons/tankrun255/metamod +mm_pluginsfile addons/tankrun255/metamod/metaplugins.ini +sm_basepath addons/tankrun255/sourcemod +sv_lan 1 +mp_gamemode tankrun +tr263_dual_sample +exec tankrun255/start.cfg

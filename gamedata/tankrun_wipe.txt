@@ -2,17 +2,61 @@
 {
     "left4dead2"
     {
+        // Windows x86 server.dll SHA256 a93ec916a8f26fbea85688c321d2ba8dd346d435fab09a0b926dd950c2e1ea12
+        // Preferred base 0x10000000. Keep CRC before the timer offset and signatures and address.
         "Offsets"
         {
-            // CDirector::m_RestartTimer (CountdownTimer: +0x00 vtable, +0x04 m_duration, +0x08 m_timestamp).
-            // Steam Windows server.dll, verified at CDirector::EndScenario (VA 0x10269079: Start(7.0f))
-            // and CDirector::UpdateScenarioState (VA 0x10271bfd: expiration -> CDirector::Restart)
-            // for SHA256 a93ec916a8f26fbea85688c321d2ba8dd346d435fab09a0b926dd950c2e1ea12.
-            // Runtime code performs strict dual validation (duration ~= 7.0s and remaining ~= 7.0s)
-            // before writing and falls back safely to stock 7.0s on any mismatch.
+            "TankRun::WipeABI"
+            {
+                "windows" "32"
+                "windows64" "64"
+            }
+        }
+        "CRC"
+        {
+            "server"
+            {
+                "windows" "A1D0A2B2"
+            }
+        }
+        "Offsets"
+        {
+            // CountdownTimer duration +4, timestamp +8.
             "CDirector::m_RestartTimer"
             {
-                "windows"  "616"
+                "windows" "616"
+            }
+        }
+        "Signatures"
+        {
+            // EndScenario VA 0x10269078: Start(7) on this + 0x268.
+            "TankRun::WipeStart"
+            {
+                "library" "server"
+                "windows" "\x51\x8D\x8E\x68\x02\x00\x00\xD9\x1C\x24\xE8\xE9\x55\xDC\xFF"
+            }
+            // UpdateScenarioState VA 0x10271C22: uses +0x268, +0x270 and +0x26C.
+            "TankRun::WipeUpdate"
+            {
+                "library" "server"
+                "windows" "\x8D\x8E\x68\x02\x00\x00\xE8\x33\xB4\xF9\xFF\xD8\xA6\x70\x02\x00\x00\xD8\x86\x6C\x02\x00\x00"
+            }
+            "TankRun::WipeEscape"
+            {
+                "library" "server"
+                "windows" "\x8B\x81\x38\x06\x00\x00\x83\x38\x05\x75\x03\x32\xC0\xC3\x33\xC0\x83\xB9\x64\x01\x00\x00\x02\x0F\x94\xC0\xC3"
+            }
+        }
+        "Addresses"
+        {
+            // Single read of the module global at RVA 0x83B1B8. Never follow the provider pointer.
+            "TankRun::WipeDirector"
+            {
+                "windows"
+                {
+                    "signature" "TankRun::WipeStart"
+                    "read" "0x5D2140"
+                }
             }
         }
     }

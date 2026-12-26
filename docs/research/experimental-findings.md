@@ -1,6 +1,8 @@
 # 实验性结论与推测
 
-三样东西必须分开，本文分三节：
+> 历史研究记录。适用范围以文中构建和日期为限，当前版本见[手册](../README.md)。
+
+本页保留早期版本的观测和假设。本版的离线复核范围见[分层测试](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/project/testing.md)。
 
 1. **已实现、有运行时观测，但未满足验证条件**（可观测但样本不足）
 2. **已实现、只有编译与静态检查**（完全没有运行时数据）
@@ -111,7 +113,7 @@
 ### 3.4 补位 Tank 的「跳步」来自客户端插值
 
 - **前提**：旧版带位置的 `TeleportEntity` 会设置 `EF_NOINTERP`，客户端据此重置插值历史。
-- **支持**：`docs/tankrun-capacity.md` 第 45 行的 SDK 源码引用。
+- **依据** 以 [Source SDK](https://github.com/alliedmodders/hl2sdk) 中的插值标志语义作为假设起点。
 - **不足以证明**：当时没有客户端帧时间与逐只视觉记录；v1.2.0 的修复版复测待做。
 
 ### 3.5 「8 名真人」与「8 个 Bot 席位」等价
@@ -132,4 +134,4 @@
 
 - 写文档/发帖时：一、二节可以引用，但要带上缺口；三节必须标「推测」。
 - 做决策时：只有 [已验证结论](verified-findings.md) 可以作为「引擎就是这样」的依据。
-- 做验收时：二节的每一条都要在 [验收剧本](../user-guide/validation-playbook.md) 里找到对应脚本，否则它就不该被写成「已完成」。
+- 做验收时：二节的每一条都要在 [验收剧本](https://github.com/Skayvel/tank-director/blob/v2.3.3/docs/user-guide/validation-playbook.md) 里找到对应脚本，否则它就不该被写成「已完成」。

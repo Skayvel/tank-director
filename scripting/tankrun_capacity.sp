@@ -3,17 +3,26 @@
 
 #pragma semicolon 1
 #pragma newdecls required
+#if !defined TR_EMBEDDED_CAPACITY
+#pragma dynamic 8192 // Fixed 32 KiB stack/heap budget across spcomp processes.
+#endif
 
+#include "tankrun/tr_version.inc"
 #include <sourcemod>
 #include <sdktools>
 #include <sdkhooks>
 #include <left4dhooks>
 
+#include "tankrun/tr_providers.inc"
+
+#if defined TR_EMBEDDED_CAPACITY
+#define TC_MAX_REPLICAS TR_REPLICA_SLOTS
+#else
 #define TC_MAX_REPLICAS 32
+#endif
 #define TC_SURVIVORS 8
 #define TC_NATIVE_MAX 22
 #define TC_MODEL "models/infected/hulk.mdl"
-#define TC_PROFILE "server_tankrun_capacity.cfg"
 #define TC_BRIDGE "tankrun_capacity_bridge"
 #define TC_INTERVAL 0.10
 #define TC_MOTION_INTERVAL (1.0 / 30.0)
@@ -29,7 +38,7 @@ public Plugin myinfo =
     name = "Tank Run Expanded Capacity",
     author = "Tank Run project",
     description = "Native Tank bots plus server-side Tank actors for stock clients",
-    version = "1.3.0",
+    version = TR_VERSION,
     url = ""
 };
 #endif
@@ -50,7 +59,9 @@ bool g_TCRoundEnded;
 bool g_TCHumanExit;
 bool g_TCPhase;
 #if !defined TR_EMBEDDED_CAPACITY
-bool g_TCProfileInit;
+bool g_TCConflict;
+bool g_TCRestoreFailed;
+float g_TCNextCheck;
 bool g_TCBridgeWarning;
 #endif
 bool g_TCManagedLastTick;
@@ -91,6 +102,12 @@ public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int maxlen)
         strcopy(error, maxlen, "Tank Run Expanded Capacity requires Left 4 Dead 2.");
         return APLRes_SilentFailure;
     }
+    if (LibraryExists("tankrun_capacity_solo_v2") || GetFeatureStatus(FeatureType_Native, "TankRun_GetLiveReplicas") == FeatureStatus_Available)
+    {
+        strcopy(error, maxlen, "Duplicate capacity API. Remove duplicate and cold restart.");
+        return APLRes_Failure;
+    }
+    RegPluginLibrary("tankrun_capacity_solo_v2");
     MarkNativeAsOptional("TankRun_IsManagedCapacityActive");
     CreateNative("TankRun_GetLiveReplicas", TC_NativeGetLiveReplicas);
     CreateNative("TankRun_TrySpawnReplica", TC_NativeTrySpawnReplica);
@@ -123,6 +140,23 @@ public int TC_NativeRetireOldestReplica(Handle plugin, int params)
 }
 
 public void OnPluginStart() { TC_OnPluginStart(); }
+public void OnAllPluginsLoaded() { TC_CheckConflict(); TC_RegisterCommand(); }
+public void OnLibraryAdded(const char[] name) { TC_CheckConflict(); }
+public void OnLibraryRemoved(const char[] name)
+{
+    if (StrEqual(name, "left4dhooks")) TC_Suspend();
+    TC_CheckConflict();
+}
+public int TC_YieldV2()
+{
+    if (!g_TCConflict)
+    {
+        g_TCConflict = true;
+        TC_Suspend();
+        LogMessage("[TankCapacity] Standalone paused. Keep one provider and cold restart to reactivate.");
+    }
+    return g_TCRestoreFailed ? 0 : 1;
+}
 public void OnMapStart() { TC_OnMapStart(); }
 public void OnMapEnd() { TC_OnMapEnd(); }
 public void OnPluginEnd() { TC_OnPluginEnd(); }
@@ -170,7 +204,7 @@ stock bool TC_RetireReplicaSlot(int slot)
     return true;
 }
 
-int TC_TrySpawnManagedAt(const float pos[3], const float ang[3])
+int TC_TrySpawnManagedAt(const float pos[3], const float ang[3], bool automatic = false)
 {
     if (!TC_ManagedRoundReady()) return 0;
 
@@ -180,7 +214,26 @@ int TC_TrySpawnManagedAt(const float pos[3], const float ang[3])
         g_TCNextProbe = GetGameTime() + 1.0;
         TC_ReadManagedHealth();
     }
+#if defined TR_EMBEDDED_CAPACITY
+    // Native failure and the health probe can both run synchronous callbacks.
+    // Resolve the current phase and validate this exact point after both.
+    if (!TR_FrontRequestReady(automatic) || !TR_VScriptReadFrontPhase()
+        || !TR_FrontRequestReady(automatic) || !TC_ManagedRoundReady()) return 0;
+    float point[3], facing[3];
+    point = pos;
+    facing = ang;
+    char reason[192];
+    if (!TR_FindLeadTankSpawn(point, facing, reason, sizeof(reason), true))
+    {
+        TR_LogEvent("补位申请点复核失败：%s", reason);
+        return 0;
+    }
+    if (!TR_FrontRequestReady(automatic) || !TC_ManagedRoundReady()) return 0;
+    return TC_CreateReplica(point, facing, automatic);
+#else
+    #pragma unused automatic
     return TC_CreateReplica(pos, ang);
+#endif
 }
 
 stock int TC_GetOldestReplicaSlot()
@@ -212,9 +265,56 @@ stock bool TC_RetireOldestReplica()
     return true;
 }
 
+void TC_Suspend()
+{
+    g_TCPhase = false;
+    g_TCManagedLastTick = false;
+    g_TCRotateAfter = g_TCUnderfilledSince = g_TCNextReplica = 0.0;
+    g_TCRampNextSpawn = g_TCRampNativeDeadline = 0.0;
+    g_TCRampActors = false;
+    TC_ClearReplicas();
+#if !defined TR_EMBEDDED_CAPACITY
+    TC_RestoreStockScript();
+#endif
+}
+
+void TC_CheckConflict()
+{
+    if (g_TCConflict || g_TCEnabled == null) return;
+#if defined TR_EMBEDDED_CAPACITY
+    if (!TR_ProviderConflict(false, true)) return;
+    g_TCConflict = true;
+    g_bAutoRunning = g_bFrontReplacement = false;
+    TR_BaitRockClearAllDeferredKicks();
+    TR_RestoreScriptThink();
+    TC_Suspend();
+    LogError("[TankCapacity] Unconfirmed provider. Embedded spawn and retirement paused. Remove duplicate and cold restart.");
+#else
+    if (LibraryExists("tankrun_human_seats_embedded") || TR_ProviderConflict(false, false))
+        TC_YieldV2();
+#endif
+}
+
+void TC_RegisterCommand()
+{
+    if (!g_TCConflict && TR_CommandFree("sm_tank_capacity_status"))
+        RegAdminCmd("sm_tank_capacity_status", TC_CommandStatus, ADMFLAG_GENERIC, "Show the expanded Tank Run population.");
+}
+
+void TC_CreateSwitch()
+{
+#if defined TR_EMBEDDED_CAPACITY
+    g_TCEnabled = CreateConVar("tankrun_capacity_enabled", "0", "Native-only build", FCVAR_NOTIFY, true, 0.0, true, 0.0);
+#else
+    g_TCEnabled = CreateConVar("tankrun_capacity_enabled", "0", "Enable server-side expanded Tank Run capacity.", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+#endif
+}
+
 void TC_OnPluginStart()
 {
-    g_TCEnabled = CreateConVar("tankrun_capacity_enabled", "0", "Enable server-side expanded Tank Run capacity.", FCVAR_NOTIFY, true, 0.0, true, 1.0);
+#if !defined TR_EMBEDDED_CAPACITY
+    TC_CreateSwitch();
+#endif
     g_TCGoal = CreateConVar("tankrun_capacity_total", "30", "Target of live native and server-side Tanks combined.", FCVAR_NOTIFY, true, 1.0, true, 40.0);
     g_TCRotate = CreateConVar("tankrun_capacity_rotate", "1", "At cap: 0=stop, 1=replace oldest Tank, 2=replace newest Tank.", FCVAR_NOTIFY, true, 0.0, true, 2.0);
     g_TCRamp = CreateConVar("tankrun_capacity_ramp", "0", "Benchmark a combined two-second spawn interval, filling native Tanks first and stopping at the cap.", FCVAR_NONE, true, 0.0, true, 1.0);
@@ -229,7 +329,11 @@ void TC_OnPluginStart()
     HookEvent("tank_spawn", TC_EventTankBorn, EventHookMode_Post);
     HookEvent("player_death", TC_EventTankGone, EventHookMode_Post);
     HookEvent("player_left_safe_area", TC_EventSafeExit, EventHookMode_Post);
-    RegAdminCmd("sm_tank_capacity_status", TC_CommandStatus, ADMFLAG_GENERIC, "Show the expanded Tank Run population.");
+    TC_CheckConflict();
+#if defined TR_EMBEDDED_CAPACITY
+    TC_RegisterCommand();
+    g_cvEnabled.AddChangeHook(TC_OnEnabled);
+#endif
     g_TCEnabled.AddChangeHook(TC_OnEnabled);
     g_TCRamp.AddChangeHook(TC_OnRampChanged);
 }
@@ -239,7 +343,8 @@ void TC_OnMapStart()
     g_TCMapReady = true;
     g_TCNextMotionFrame = 0.0;
 #if !defined TR_EMBEDDED_CAPACITY
-    g_TCProfileInit = false;
+    g_TCNextCheck = 0.0;
+    g_TCLastInterval = 0.0;
     g_TCSavedLimit = -1;
     g_TCLastLimit = -1;
 #endif
@@ -250,22 +355,12 @@ void TC_OnMapStart()
     g_TCTimer = CreateTimer(TC_INTERVAL, TC_Timer, _, TIMER_REPEAT | TIMER_FLAG_NO_MAPCHANGE);
 }
 
-#if !defined TR_EMBEDDED_CAPACITY
-public void OnConfigsExecuted()
-{
-    ConVar serverCfg = FindConVar("servercfgfile");
-    if (!TC_ManagedMode() && serverCfg != null && !g_TCProfileInit)
-    {
-        char name[PLATFORM_MAX_PATH];
-        serverCfg.GetString(name, sizeof(name));
-        if (StrEqual(name, TC_PROFILE, false)) g_TCEnabled.SetBool(true);
-    }
-    g_TCProfileInit = true;
-}
-#endif
-
 void TC_OnMapEnd()
 {
+    // SessionState belongs to the departing map. Never replay its values on the next map.
+#if !defined TR_EMBEDDED_CAPACITY
+    g_TCSavedLimit = -1;
+#endif
     g_TCMapReady = false;
     delete g_TCTimer;
     TC_ClearReplicas();
@@ -275,10 +370,7 @@ void TC_OnMapEnd()
 
 void TC_OnPluginEnd()
 {
-    TC_ClearReplicas();
-#if !defined TR_EMBEDDED_CAPACITY
-    if (!TC_ManagedMode() && !g_TCManagedLastTick) TC_RestoreStockScript();
-#endif
+    TC_Suspend();
     delete g_TCSpawnAreas;
     TC_NavMapEnd();
 }
@@ -296,9 +388,11 @@ bool TC_IsTankRun()
 bool TC_ManagedMode()
 {
 #if defined TR_EMBEDDED_CAPACITY
-    return g_TCEnabled != null && g_TCEnabled.BoolValue && TR_ManagedCapacityActive();
+    return false; // Native-only distribution. Never fall back to an actor.
 #else
-    return GetFeatureStatus(FeatureType_Native, "TankRun_IsManagedCapacityActive") == FeatureStatus_Available
+    return !g_TCConflict && g_TCEnabled != null && g_TCEnabled.BoolValue
+        && !LibraryExists("tankrun_human_seats_embedded")
+        && GetFeatureStatus(FeatureType_Native, "TankRun_IsManagedCapacityActive") == FeatureStatus_Available
         && TankRun_IsManagedCapacityActive();
 #endif
 }
@@ -308,7 +402,8 @@ bool TC_Enabled()
 #if defined TR_EMBEDDED_CAPACITY
     bool enabled = TC_ManagedMode();
 #else
-    bool enabled = (g_TCEnabled.BoolValue || TC_ManagedMode()) && TC_IsTankRun();
+    bool enabled = !LibraryExists("tankrun_human_seats_embedded")
+        && !g_TCConflict && g_TCEnabled.BoolValue && TC_IsTankRun() && TC_NativeBudget() > 0;
 #endif
     return g_TCMapReady && enabled && MaxClients <= 32
         && LibraryExists("left4dhooks");
@@ -345,11 +440,23 @@ bool TC_IsNativeTank(int client)
 
 int TC_CountNativeTanks()
 {
+#if defined TR_EMBEDDED_CAPACITY
+    return TR_CountTanks(false);
+#else
     int count = 0;
     for (int client = 1; client <= MaxClients; client++)
     {
         if (TC_IsNativeTank(client)) count++;
     }
+    return count;
+#endif
+}
+
+int TC_QueuedClients()
+{
+    int count;
+    for (int i = 1; i <= MaxClients; i++)
+        if (IsClientConnected(i) && IsClientInKickQueue(i)) count++;
     return count;
 }
 
@@ -363,22 +470,15 @@ int TC_NativeBudget()
 
 public void TC_OnEnabled(ConVar convar, const char[] oldValue, const char[] newValue)
 {
+    if (!convar.BoolValue)
+    {
+        TC_Suspend();
 #if defined TR_EMBEDDED_CAPACITY
-    if (!convar.BoolValue)
-    {
-        TC_ClearReplicas();
-        g_TCManagedLastTick = false;
-    }
-#else
-    if (TC_ManagedMode()) return;
-    if (!convar.BoolValue)
-    {
-        TC_ClearReplicas();
-        TC_RestoreStockScript();
-        g_TCPhase = false;
+        g_bFrontReplacement = false;
+        if (convar == g_cvEnabled) TR_BaitRockClearAllDeferredKicks();
+#endif
     }
     g_TCNextProbe = 0.0;
-#endif
 }
 
 public void TC_OnRampChanged(ConVar convar, const char[] oldValue, const char[] newValue)
@@ -423,8 +523,7 @@ public void TC_EventRoundStart(Event event, const char[] name, bool dontBroadcas
 public void TC_EventRoundEnd(Event event, const char[] name, bool dontBroadcast)
 {
     g_TCRoundEnded = true;
-    g_TCPhase = false;
-    TC_ClearReplicas();
+    TC_Suspend();
 }
 
 public void TC_EventSafeExit(Event event, const char[] name, bool dontBroadcast)
@@ -490,7 +589,7 @@ public Action L4D_OnSpawnTank(const float pos[3], const float angles[3])
     if (g_TCRoundEnded || TC_CountSurvivors(true) == 0 || !TC_ObserveSafeExit()) return Plugin_Handled;
     int nativeTanks = TC_CountNativeTanks();
     if (nativeTanks >= TC_NativeBudget() || nativeTanks + g_TCLiveReplicas >= g_TCGoal.IntValue
-        || GetClientCount(false) >= MaxClients)
+        || GetClientCount(false) >= MaxClients - 1)
     {
         return Plugin_Handled;
     }
@@ -556,7 +655,7 @@ void TC_ReadStockPhase()
     // Only positive, active budgets are replaced. Script zero retains its pause meaning.
     char statement[864];
     Format(statement, sizeof(statement),
-        "local s = ::SessionState; local o = ::SessionOptions; if (!s.SpawnTankThink || s.TanksDisabled || o.cm_TankLimit <= 0) { Convars.SetValue(\"%s\", \"PAUSE\"); } else { local old = o.cm_TankLimit; local interval = s.SpawnInterval; o.cm_TankLimit = %d; s.SpawnInterval = 2.0; Convars.SetValue(\"%s\", format(\"OK|%%d|%%.6f|%%d\", old.tointeger(), interval.tofloat(), s.TankHealth.tointeger())); }",
+        "local s = ::SessionState; local o = ::SessionOptions; if (!s.SpawnTankThink || s.TanksDisabled || o.cm_TankLimit <= 0) { Convars.SetValue(\"%s\", \"PAUSE\"); } else { local old = o.cm_TankLimit; local interval = s.SpawnInterval; local result = format(\"OK|%%d|%%.6f|%%d\", old.tointeger(), interval.tofloat(), s.TankHealth.tointeger()); o.cm_TankLimit = %d; s.SpawnInterval = 2.0; Convars.SetValue(\"%s\", result); }",
         TC_BRIDGE, TC_NativeBudget(), TC_BRIDGE);
     char reply[96];
     char parts[4][24];
@@ -586,13 +685,25 @@ void TC_ReadStockPhase()
 
 void TC_RestoreStockScript()
 {
-    if (g_TCSavedLimit < 0 || !TC_IsTankRun()) return;
+    if (g_TCSavedLimit < 0) return;
+    if (!TC_IsTankRun())
+    {
+        g_TCSavedLimit = -1;
+        g_TCConflict = g_TCRestoreFailed = true;
+        LogError("[TankCapacity] Mode changed under active script ownership. Cold restart required.");
+        return;
+    }
     char statement[512];
     Format(statement, sizeof(statement),
         "local s = ::SessionState; local o = ::SessionOptions; if (o.cm_TankLimit == %d) o.cm_TankLimit = %d; if (s.SpawnInterval == %.6f) s.SpawnInterval = %.6f; Convars.SetValue(\"%s\", \"OK\");",
         g_TCLastLimit, g_TCSavedLimit, g_TCLastInterval, g_TCSavedInterval, TC_BRIDGE);
     char reply[16];
-    TC_RunScript(statement, reply, sizeof(reply));
+    if (!TC_RunScript(statement, reply, sizeof(reply)) || !StrEqual(reply, "OK"))
+    {
+        g_TCRestoreFailed = true;
+        g_TCConflict = true;
+        LogError("[TankCapacity] Script restore unconfirmed. Cold restart required.");
+    }
     g_TCSavedLimit = -1;
     g_TCLastLimit = -1;
     g_TCLastInterval = 0.0;
@@ -680,7 +791,8 @@ int TC_ReplicaSlotForEntity(int entity)
 void TC_RemoveReplica(int slot)
 {
     if (g_TCEntityRefs[slot] == 0) return;
-    int ent = EntRefToEntIndex(g_TCEntityRefs[slot]);
+    int ref = g_TCEntityRefs[slot];
+    int ent = EntRefToEntIndex(ref);
     g_TCEntityRefs[slot] = 0;
     g_TCActorBirths[slot] = 0;
     g_TCActorBornAt[slot] = 0.0;
@@ -694,11 +806,12 @@ void TC_RemoveReplica(int slot)
 #endif
     TC_CombatReset(slot);
     TC_NavReset(slot);
-    if (ent > MaxClients && IsValidEntity(ent))
+    if (ent > MaxClients && EntRefToEntIndex(ref) == ent && IsValidEntity(ent))
     {
         AcceptEntityInput(ent, "Disable");
-        AcceptEntityInput(ent, "DisableCollision");
-        RemoveEntity(ent);
+        // Inputs may synchronously destroy the actor and recycle the index.
+        if (EntRefToEntIndex(ref) == ent) AcceptEntityInput(ent, "DisableCollision");
+        if (EntRefToEntIndex(ref) == ent) RemoveEntity(ent);
     }
 }
 
@@ -713,8 +826,26 @@ void TC_ReplicaDied(int slot, int attacker)
     TC_RemoveReplica(slot);
 }
 
-int TC_CreateReplica(const float pos[3], const float ang[3])
+int TC_CreateReplica(const float pos[3], const float ang[3], bool automatic = false)
 {
+    if (!TC_Enabled() || g_TCRoundEnded) return 0;
+#if defined TR_EMBEDDED_CAPACITY
+    if (g_TCSpawning || !TR_AdmitTank(true)) return 0;
+    g_TCSpawning = true;
+    int result = TC_CreateActor(pos, ang, automatic);
+    g_TCSpawning = false;
+    return result;
+#else
+    return TC_CreateActor(pos, ang, automatic);
+#endif
+}
+
+int TC_CreateActor(const float pos[3], const float ang[3], bool automatic)
+{
+#if !defined TR_EMBEDDED_CAPACITY
+    #pragma unused automatic
+    if (TC_QueuedClients() || TC_CountNativeTanks() + g_TCLiveReplicas >= g_TCGoal.IntValue) return 0;
+#endif
     int slot = -1;
     for (int i = 0; i < TC_MAX_REPLICAS; i++)
     {
@@ -728,6 +859,7 @@ int TC_CreateReplica(const float pos[3], const float ang[3])
 
     int ent = CreateEntityByName("prop_dynamic_override");
     if (ent <= MaxClients || !IsValidEntity(ent)) return 0;
+    int actorRef = EntIndexToEntRef(ent);
     DispatchKeyValue(ent, "model", TC_MODEL);
     DispatchKeyValue(ent, "solid", "2");
     DispatchKeyValue(ent, "DisableBoneFollowers", "1");
@@ -736,11 +868,26 @@ int TC_CreateReplica(const float pos[3], const float ang[3])
     TeleportEntity(ent, pos, ang, NULL_VECTOR);
     if (!DispatchSpawn(ent))
     {
+        if (EntRefToEntIndex(actorRef) == ent) RemoveEntity(ent);
+        return 0;
+    }
+    if (EntRefToEntIndex(actorRef) != ent) return 0;
+    ActivateEntity(ent);
+    // DispatchSpawn can run forwards that revoke ownership or fill the goal.
+    if (EntRefToEntIndex(actorRef) != ent || !IsValidEntity(ent)) return 0;
+    if (!TC_Enabled() || g_TCRoundEnded || g_TCEntityRefs[slot] != 0
+#if defined TR_EMBEDDED_CAPACITY
+        || !TR_FrontRequestReady(automatic) || !TC_ManagedRoundReady()
+        || !TR_EdictRoom(0, TR_FrontTankCount() + 1)
+#else
+        || TC_QueuedClients() || TC_CountNativeTanks() + g_TCLiveReplicas >= g_TCGoal.IntValue
+#endif
+    )
+    {
         RemoveEntity(ent);
         return 0;
     }
-    ActivateEntity(ent);
-    g_TCEntityRefs[slot] = EntIndexToEntRef(ent);
+    g_TCEntityRefs[slot] = actorRef;
     g_TCActorBirths[slot] = ++g_TCNextBirth;
     g_TCActorBornAt[slot] = GetGameTime();
     g_TCLiveReplicas++;
@@ -766,6 +913,16 @@ int TC_CreateReplica(const float pos[3], const float ang[3])
 bool TC_IsNativeTankRockProtectedStandalone(int client)
 {
     if (!TC_IsNativeTank(client)) return false;
+    int rock = -1;
+    while ((rock = FindEntityByClassname(rock, "tank_rock")) != -1)
+    {
+        if (HasEntProp(rock, Prop_Send, "m_hThrower"))
+        {
+            if (GetEntPropEnt(rock, Prop_Send, "m_hThrower") == client) return true;
+        }
+        else if (!HasEntProp(rock, Prop_Data, "m_hThrower")
+            || GetEntPropEnt(rock, Prop_Data, "m_hThrower") == client) return true;
+    }
     if (HasEntProp(client, Prop_Send, "m_nSequence"))
     {
         int seq = GetEntProp(client, Prop_Send, "m_nSequence");
@@ -785,6 +942,7 @@ bool TC_CanNativeTankReleaseSlot(int client)
 
 bool TC_RotateTank(int mode, float pos[3])
 {
+    if (!TC_Enabled() || g_TCRoundEnded || TC_QueuedClients() || (mode != 1 && mode != 2)) return false;
     bool candIsReplica[MAXPLAYERS + TC_MAX_REPLICAS];
     int candId[MAXPLAYERS + TC_MAX_REPLICAS];
     int candBirth[MAXPLAYERS + TC_MAX_REPLICAS];
@@ -863,17 +1021,16 @@ bool TC_RotateTank(int mode, float pos[3])
             continue;
         }
         int uid = GetClientUserId(nativeClient);
+#if defined TR_EMBEDDED_CAPACITY
+        if (!TR_KillTank(nativeClient, "容量轮换", true)) continue;
+#else
+        // Standalone has no main-plugin death/life tracking. Leave actual
+        // disconnect to the engine rather than kicking across suicide hooks.
+        if (uid != g_TCNativeUsers[nativeClient] || birth != g_TCNativeBirths[nativeClient]
+            || !TC_CanNativeTankReleaseSlot(nativeClient) || !TC_Enabled()) return false;
         ForcePlayerSuicide(nativeClient);
-        bool retired = GetClientOfUserId(uid) != nativeClient || !TC_IsNativeTank(nativeClient);
-        if (!retired)
-        {
-            continue;
-        }
-        if (GetClientOfUserId(uid) == nativeClient && IsClientInGame(nativeClient)
-            && IsFakeClient(nativeClient) && !IsPlayerAlive(nativeClient) && !IsClientInKickQueue(nativeClient))
-        {
-            KickClient(nativeClient, "Tank Run rotation released a bot slot");
-        }
+        if (GetClientOfUserId(uid) == nativeClient && TC_IsNativeTank(nativeClient)) return false;
+#endif
         // The stock scheduler will refill a retired native bot using the native spawn path.
         LogMessage("[TankCapacity] Rotation mode=%d native birth=%d userid=%d skipped=%d retired=1; stock scheduler refills.", mode, birth, uid, skipped);
         return true;
@@ -975,19 +1132,30 @@ public void OnGameFrame() { TC_RunGameFrame(); }
 
 public Action TC_Timer(Handle timer)
 {
-    bool managed = TC_ManagedMode();
-    if (!managed && g_TCManagedLastTick)
+    if (timer != g_TCTimer) return Plugin_Stop;
+#if !defined TR_EMBEDDED_CAPACITY
+    if (GetGameTime() >= g_TCNextCheck)
     {
-#if defined TR_EMBEDDED_CAPACITY
-        TC_ClearReplicas();
-#else
-        if (!g_TCEnabled.BoolValue) TC_ClearReplicas();
+        g_TCNextCheck = GetGameTime() + 0.5;
+        TC_CheckConflict();
+    }
 #endif
-        g_TCPhase = false;
+    bool managed = TC_ManagedMode();
+    if (managed != g_TCManagedLastTick)
+    {
+        TC_Suspend();
         g_TCNextProbe = 0.0;
     }
     g_TCManagedLastTick = managed;
-    if (!TC_Enabled() || g_TCRoundEnded) return Plugin_Continue;
+    if (!TC_Enabled() || g_TCRoundEnded)
+    {
+        if (g_TCPhase || g_TCLiveReplicas || g_TCManagedLastTick
+#if !defined TR_EMBEDDED_CAPACITY
+            || g_TCSavedLimit >= 0
+#endif
+        ) TC_Suspend();
+        return Plugin_Continue;
+    }
     float now = GetGameTime();
     int humans = TC_CountSurvivors(true);
     if (humans == 0)
@@ -1001,8 +1169,6 @@ public Action TC_Timer(Handle timer)
     if (!managed && now >= g_TCNextProbe)
     {
         g_TCNextProbe = now + 1.0;
-        ConVar otherAuto = FindConVar("tankrun_auto_spawn");
-        if (otherAuto != null && otherAuto.BoolValue) otherAuto.SetBool(false);
         TC_ReadStockPhase();
     }
 #endif
@@ -1015,7 +1181,7 @@ public Action TC_Timer(Handle timer)
         g_TCPeakWithEight = total;
         if (total >= 30) LogMessage("[TankCapacity] Goal observed: %d living survivors and %d live Tanks (%d native, %d actor).", humans, total, nativeTanks, g_TCLiveReplicas);
     }
-    if (managed || !g_TCPhase) return Plugin_Continue;
+    if (managed || !g_TCPhase || TC_QueuedClients()) return Plugin_Continue;
     if (g_TCRamp.BoolValue)
     {
         if (total >= g_TCGoal.IntValue) return Plugin_Continue;
@@ -1071,15 +1237,35 @@ void TC_TrySpawnReplica(int humans, int nativeTanks)
 
 public Action TC_CommandStatus(int client, int args)
 {
+    if (g_TCConflict)
+    {
+        ReplyToCommand(client, "[TankCapacity] Paused. Keep one provider and cold restart.");
+        return Plugin_Handled;
+    }
     int natives = TC_CountNativeTanks();
+#if defined TR_EMBEDDED_CAPACITY
+    TR_CapacityReport(client);
+    int reserve = TR_ReservedTankSlots();
+    int available = TR_FreeNativeSlots();
+#else
+    int reserve = 1;
+    int available = MaxClients - reserve - GetClientCount(false);
+    int budget = TC_NativeBudget() - natives;
+    if (available > budget) available = budget;
+    if (available < 0 || MaxClients > 32) available = 0;
+#endif
+    ReplyToCommand(client, "[TankCapacity] MaxClients=%d handoff=%d reserved_clients=%d usable_native=%d queued=%d actors=%d (recommend <=31)",
+        MaxClients, reserve > 0, reserve, available, TC_QueuedClients(), g_TCLiveReplicas);
     if (TC_ManagedMode())
     {
         ReplyToCommand(client, "[TankCapacity] Control Center managed: slots=%d/%d native=%d actors=%d total=%d peak=%d",
             GetClientCount(false), MaxClients, natives, TC_GetLiveReplicas(), natives + TC_GetLiveReplicas(), g_TCPeakTotal);
         return Plugin_Handled;
     }
+#if !defined TR_EMBEDDED_CAPACITY
     ReplyToCommand(client, "[TankCapacity] Enabled=%d stock phase=%d survivors=%d living=%d slots=%d/%d native=%d/%d actors=%d total=%d/%d peak=%d peak_with_eight_living_survivors=%d rotation=%d",
         TC_Enabled(), g_TCPhase, TC_CountSurvivors(false), TC_CountSurvivors(true), GetClientCount(false), MaxClients,
         natives, TC_NativeBudget(), g_TCLiveReplicas, natives + g_TCLiveReplicas, g_TCGoal.IntValue, g_TCPeakTotal, g_TCPeakWithEight, g_TCRotate.IntValue);
+#endif
     return Plugin_Handled;
 }

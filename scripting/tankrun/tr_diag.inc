@@ -10,17 +10,19 @@
 
 bool TR_CommandAccess(int client, int flags)
 {
-    if (client == 0)
+#if defined TR_STANDARD
+    if (IsDedicatedServer())
+        return client == 0 || (TR_LocalHost(client) && CheckCommandAccess(client,
+            flags == ADMFLAG_CONFIG ? "tankrun_config" : "tankrun_status", flags, true));
+#endif
+    if (!TR_LocalHost(client))
     {
-        return true;
-    }
-    if (client < 1 || client > MaxClients || !IsClientInGame(client))
-    {
+        TR306_MenuRefused(client);
         return false;
     }
     if (!CheckCommandAccess(client, "sm_tank", flags))
     {
-        TR_Reply(client, "权限不足：需要相应管理员权限");
+        TR_Reply(client, "房主命令权限检查未通过，请核对标准框架及本地身份");
         return false;
     }
     return true;
@@ -30,15 +32,16 @@ public Action Command_TankMenu(int client, int args)
 {
     if (client == 0)
     {
-        TR_Reply(client, "控制台无法显示菜单；请使用 sm_tank_status / sm_tank_set 等命令。");
+        TR_Reply(client, "请在游戏聊天输入 !tank。");
         return Plugin_Handled;
     }
     if (!TR_CanOpen(client))
     {
-        TR_Reply(client, "权限不足：需要配置管理员权限，或由服务器开启 tankrun_public_readonly。");
+        TR306_MenuRefused(client);
         return Plugin_Handled;
     }
-    ShowMainMenu(client);
+    TR_Audit("event=tr306_main slot=%d host=%d", client, TR_LocalHost(client));
+    TR_OpenGroup(client, 1);
     return Plugin_Handled;
 }
 
@@ -46,15 +49,15 @@ public Action Command_TankMenu2(int client, int args)
 {
     if (client == 0)
     {
-        TR_Reply(client, "控制台无法显示二号菜单；请使用 sm_tank_status / sm_tank_set 等命令。");
+        TR_Reply(client, "请在游戏聊天输入 !tank2。");
         return Plugin_Handled;
     }
     if (!TR_CanOpen(client))
     {
-        TR_Reply(client, "权限不足：需要配置管理员权限，或由服务器开启 tankrun_public_readonly。");
+        TR306_MenuRefused(client);
         return Plugin_Handled;
     }
-    ShowMenu2(client);
+    TR_OpenGroup(client, 2);
     return Plugin_Handled;
 }
 
@@ -102,6 +105,14 @@ public Action Command_Dump(int client, int args)
     return Plugin_Handled;
 }
 
+// Keep the one-shot count independent of the automatic batch ConVar.
+int TR_OnceCount(const char[] text)
+{
+    float count;
+    if (strlen(text) >= 63 || !TR_Number(text, count, true) || count < 1.0) return 0;
+    return RoundToNearest(count);
+}
+
 public Action Command_Spawn(int client, int args)
 {
     if (!TR_CommandAccess(client, ADMFLAG_CONFIG))
@@ -109,11 +120,26 @@ public Action Command_Spawn(int client, int args)
         return Plugin_Handled;
     }
     TR_SpawnMode mode = view_as<TR_SpawnMode>(g_cvSpawnMode.IntValue);
-    if (args >= 1)
+    int once;
+    if (args > 1)
     {
-        char arg[32];
+        TR_Reply(client, "!tank_spawn [单批数量或方式]");
+        return Plugin_Handled;
+    }
+    if (args == 1)
+    {
+        char arg[64];
         GetCmdArg(1, arg, sizeof(arg));
-        if (StrEqual(arg, "native", false))
+        once = TR_OnceCount(arg);
+        if (once > 0)
+        {
+            if (!TR_IsTankRunMode())
+            {
+                TR_Reply(client, "指定单批数量仅适用于 Tank Run");
+                return Plugin_Handled;
+            }
+        }
+        else if (StrEqual(arg, "native", false))
         {
             mode = TRSP_NATIVE;
         }
@@ -135,12 +161,12 @@ public Action Command_Spawn(int client, int args)
         }
         else
         {
-            TR_Reply(client, "未知生成方式：%s（可用 native/band/aim/script/near）", arg);
+            TR_Reply(client, "数量或方式无效：%s（正整数或 native/band/aim/script/near）", arg);
             return Plugin_Handled;
         }
     }
     char message[192];
-    int tank = TR_SpawnNow(client, mode, message, sizeof(message));
+    int tank = TR_SpawnNow(client, mode, message, sizeof(message), once);
     TR_Reply(client, "%s", message);
     TR_Log("命令生成：发起者=%d 方式=%d 结果=%d", client, mode, tank);
     return Plugin_Handled;
@@ -163,7 +189,7 @@ public Action Command_KillTank(int client, int args)
     char target[32];
     if (args != 1 || !GetCmdArg(1, target, sizeof(target)))
     {
-        TR_Reply(client, "用法：sm_tank_kill <Tank客户端编号|oldest|newest>");
+        TR_Reply(client, "用法：!tank_kill <Tank客户端编号|oldest|newest>");
         return Plugin_Handled;
     }
     int tank;
@@ -181,55 +207,108 @@ public Action Command_KillTank(int client, int args)
     return Plugin_Handled;
 }
 
+void TR_ThrowReadback(int client, const char[] key)
+{
+    int idx = TR_FindParamByName(key);
+    float value;
+    if (idx < 0 || !TR_ParamRead(idx, value))
+    {
+        TR_Reply(client, "%s 不可用", key);
+        return;
+    }
+    char actual[32], registered[32] = "-", original[32] = "-", saved[32] = "-";
+    TR_FormatNumber(value, actual, sizeof(actual));
+    if (TR_ParamDefault(idx, value)) TR_FormatNumber(value, registered, sizeof(registered));
+    if (g_bParamHasOriginal[idx]) TR_FormatNumber(g_fParamOriginal[idx], original, sizeof(original));
+    if (TR_ReadSessionParam(idx, value)) TR_FormatNumber(value, saved, sizeof(saved));
+    TR_Reply(client, "%s 当前 %s 注册默认 %s 首次备份 %s 会话 %s", key, actual, registered, original, saved);
+}
+
+void TR_ShowThrowComparison(int client)
+{
+    TR_Reply(client, "v2.3.3 对照：%s（- 表示无有效记录）",
+        g_ThrowComparison ? "开，暂停单克、配对和飞石提示" : "关");
+    TR_ThrowReadback(client, "tankrun_firstrock_enabled");
+    TR_ThrowReadback(client, "tank_throw_allow_range");
+    TR_ThrowReadback(client, "tankrun_rock_types");
+    TR_ThrowReadback(client, "z_tank_throw_force");
+    TR_ThrowReadback(client, "tankrun_rock_force_scale");
+    TR_ThrowReadback(client, "tankrun_rock_min_delay");
+    TR_ThrowReadback(client, "tankrun_rock_recovery");
+    TR_ThrowReadback(client, "tankrun_rock_no_turn");
+    TR_ThrowReadback(client, "tankrun_rock_after_delay");
+    TR_ThrowReadback(client, "tankrun_rock_keep_loft");
+    for (int i = 0; i < sizeof(TR_RockViewParams); i++) TR_ThrowReadback(client, TR_RockViewParams[i]);
+}
+
+// Console convenience only. Settings and presets keep their canonical keys.
+int TR_CommandParameter(const char[] name)
+{
+    int idx = TR_FindParamByName(name);
+    if (idx >= 0) return idx;
+    if (StrEqual(name, "auto_count", false)) return TR_FindParamByName("tankrun_auto_count");
+    if (StrEqual(name, "auto_limit", false)) return TR_FindParamByName("tankrun_auto_limit");
+    if (StrEqual(name, "player_limit", false)) return TR_FindParamByName("tankrun_player_limit");
+    if (StrEqual(name, "capacity_enabled", false)) return TR_FindParamByName("tankrun_capacity_enabled");
+    return -1;
+}
+
 public Action Command_Set(int client, int args)
 {
     if (!TR_CommandAccess(client, ADMFLAG_CONFIG))
     {
         return Plugin_Handled;
     }
-    if (args < 2)
+    char name[64];
+    if (args > 0) GetCmdArg(1, name, sizeof(name));
+    ConVar flag;
+    if (StrEqual(name, "tankrun_enabled", false)) flag = g_cvEnabled;
+    else if (StrEqual(name, "tankrun_debug", false) || StrEqual(name, "debug", false)) flag = g_cvDebug;
+    else if (StrEqual(name, "tankrun_log_events", false) || StrEqual(name, "log_events", false)) flag = g_cvLogEvents;
+    else if (StrEqual(name, "tankrun_trace_events", false) || StrEqual(name, "trace_events", false)) flag = g_cvTraceEvents;
+    if (flag != null)
     {
-        TR_Reply(client, "用法：sm_tank_set <参数名> <数值>（参数名清单见 sm_tank_params）");
+        char raw[8];
+        if (args == 2 && GetCmdArg(2, raw, sizeof(raw)) == 1 && (raw[0] == '0' || raw[0] == '1'))
+            flag.SetInt(raw[0] - '0');
+        else if (args != 1)
+        {
+            TR_Reply(client, "仅接受 0 或 1，省略数值可查询");
+            return Plugin_Handled;
+        }
+        TR_Reply(client, "%s=%d", name, flag.BoolValue);
         return Plugin_Handled;
     }
-    char name[64];
+    if (StrEqual(name, "throw233"))
+    {
+        char arg[8];
+        if (args == 1) TR_ShowThrowComparison(client);
+        else if (args == 2 && GetCmdArg(2, arg, sizeof(arg)) == 1 && (arg[0] == '0' || arg[0] == '1'))
+            TR_SetThrowComparison(client, arg[0] == '1');
+        else TR_Reply(client, "!tank_set throw233 [1 开 | 0 关]，省略数值核对参数");
+        return Plugin_Handled;
+    }
+    if (args != 2)
+    {
+        TR_Reply(client, "用法：!tank_set <参数名> <数值>（参数名清单见 !tank_params）");
+        return Plugin_Handled;
+    }
     char valueText[64];
-    GetCmdArg(1, name, sizeof(name));
     GetCmdArg(2, valueText, sizeof(valueText));
 
-    int idx = TR_FindParamByName(name);
+    int idx = TR_CommandParameter(name);
     if (idx < 0)
     {
-        TR_Reply(client, "未知参数：%s（使用 sm_tank_params 查看已注册参数）", name);
+        TR_Reply(client, "未知参数：%s（使用 !tank_params 查看已注册参数）", name);
         return Plugin_Handled;
     }
-    if (!TR_IsNumeric(valueText))
+    float value;
+    if (strlen(valueText) >= sizeof(valueText)-1 || !TR_Number(valueText, value, g_bParamInt[idx]) || !TR_ValidValue(idx, value))
     {
-        TR_Reply(client, "数值无效：%s", valueText);
+        TR_Reply(client, "数值无效或越界");
         return Plugin_Handled;
     }
-    float value = StringToFloat(valueText);
-    float clamped = value;
-    if (!TR_ClampValue(idx, clamped))
-    {
-        TR_Reply(client, "数值无效：生成间隔必须大于 0，数值必须有限");
-        return Plugin_Handled;
-    }
-    if (FloatAbs(clamped - value) > 0.0001)
-    {
-        TR_Reply(client, "数值按范围校正：%.2f → %.2f", value, clamped);
-    }
-    bool ok = TR_ParamWrite(idx, clamped, false);
-    char now[32];
-    TR_FormatValue(idx, now, sizeof(now));
-    if (ok)
-    {
-        TR_Reply(client, "%s 已写入，实际读回 %s", g_sParamName[idx], now);
-    }
-    else
-    {
-        TR_Reply(client, "%s 写入失败，实际 %s（检查模式覆盖/脚本状态/冲突模式）", g_sParamName[idx], now);
-    }
+    TR_SetAndReport(client, idx, value);
     return Plugin_Handled;
 }
 
@@ -241,33 +320,23 @@ public Action Command_Restore(int client, int args)
     }
     if (args < 1)
     {
-        TR_Reply(client, "用法：sm_tank_restore <参数名|all>");
+        TR_Reply(client, "用法：!tank_restore <参数名|all>");
         return Plugin_Handled;
     }
     char name[64];
     GetCmdArg(1, name, sizeof(name));
     if (StrEqual(name, "all", false))
     {
-        TR_RestoreAll();
-        TR_Reply(client, "已恢复全部已记录初始值的引擎参数");
+        TR_Restore(client);
         return Plugin_Handled;
     }
-    int idx = TR_FindParamByName(name);
+    int idx = TR_CommandParameter(name);
     if (idx < 0)
     {
         TR_Reply(client, "未知参数：%s", name);
         return Plugin_Handled;
     }
-    if (TR_ParamRestore(idx))
-    {
-        char now[32];
-        TR_FormatValue(idx, now, sizeof(now));
-        TR_Reply(client, "%s 已恢复，实际 %s", g_sParamName[idx], now);
-    }
-    else
-    {
-        TR_Reply(client, "%s 无法恢复（脚本字段/参数不可用/插件关闭）", g_sParamName[idx]);
-    }
+    TR_Restore(client, idx);
     return Plugin_Handled;
 }
 
@@ -303,7 +372,7 @@ public Action Command_Preset(int client, int args)
     }
     if (args < 1)
     {
-        TR_Reply(client, "用法：sm_tank_preset <save|load|delete|list> [槽位1-8] [名称]");
+        TR_Reply(client, "用法：!tank_preset <save|load|delete|list> [槽位1-8] [名称]");
         return Plugin_Handled;
     }
     char action[32];
@@ -327,8 +396,8 @@ public Action Command_Preset(int client, int args)
     }
     char slotText[16];
     GetCmdArg(2, slotText, sizeof(slotText));
-    int slot = StringToInt(slotText) - 1;
-    if (slot < 0 || slot >= TR_PRESET_SLOTS)
+    int slot = slotText[0] - '1';
+    if (strlen(slotText) != 1 || slot < 0 || slot >= TR_PRESET_SLOTS)
     {
         TR_Reply(client, "槽位超出范围（1-%d）", TR_PRESET_SLOTS);
         return Plugin_Handled;
@@ -336,36 +405,30 @@ public Action Command_Preset(int client, int args)
 
     if (StrEqual(action, "save", false))
     {
-        char name[64];
+        char name[65];
         if (args >= 3)
         {
-            GetCmdArg(3, name, sizeof(name));
+            if (args != 3 || GetCmdArg(3, name, sizeof(name)) >= sizeof(name)-1)
+            {
+                TR_Reply(client, "名称最多 63 字节，含空格时请加引号");
+                return Plugin_Handled;
+            }
         }
         else
         {
             Format(name, sizeof(name), "预设%d", slot + 1);
         }
-        bool ok = TR_SavePreset(slot, name);
-        TR_Reply(client, ok ? "已保存到槽位 %d：%s" : "保存失败（槽位 %d）", slot + 1, name);
+        TR_SaveConfig(client, slot, name);
         return Plugin_Handled;
     }
     if (StrEqual(action, "load", false))
     {
-        int applied = TR_ApplyPreset(slot, client);
-        if (applied < 0)
-        {
-            TR_Reply(client, "槽位 %d 为空或读取失败", slot + 1);
-        }
-        else
-        {
-            TR_Reply(client, "槽位 %d 应用完成，成功 %d 项", slot + 1, applied);
-        }
+        TR_LoadConfig(client, slot);
         return Plugin_Handled;
     }
     if (StrEqual(action, "delete", false))
     {
-        bool ok = TR_DeletePreset(slot);
-        TR_Reply(client, ok ? "槽位 %d 已删除" : "槽位 %d 为空", slot + 1);
+        TR_DeletePreset(client, slot);
         return Plugin_Handled;
     }
     TR_Reply(client, "未知操作：%s", action);
@@ -382,7 +445,12 @@ public Action Command_Debug(int client, int args)
     {
         char arg[16];
         GetCmdArg(1, arg, sizeof(arg));
-        g_cvDebug.BoolValue = StringToInt(arg) != 0;
+        if (args != 1 || (!StrEqual(arg, "0") && !StrEqual(arg, "1")))
+        {
+            TR_Reply(client, "请输入 0 或 1");
+            return Plugin_Handled;
+        }
+        g_cvDebug.BoolValue = arg[0] == '1';
     }
     TR_Reply(client, "调试输出：%s", g_cvDebug.BoolValue ? "开" : "关");
     return Plugin_Handled;
@@ -398,7 +466,12 @@ public Action Command_Log(int client, int args)
     {
         char arg[16];
         GetCmdArg(1, arg, sizeof(arg));
-        g_cvLogEvents.BoolValue = StringToInt(arg) != 0;
+        if (args != 1 || (!StrEqual(arg, "0") && !StrEqual(arg, "1")))
+        {
+            TR_Reply(client, "请输入 0 或 1");
+            return Plugin_Handled;
+        }
+        g_cvLogEvents.BoolValue = arg[0] == '1';
     }
     TR_Reply(client, "事件日志：%s（文件 %s）", g_cvLogEvents.BoolValue ? "开" : "关", g_sLogPath);
     return Plugin_Handled;
@@ -410,21 +483,26 @@ public Action Command_Reload(int client, int args)
     {
         return Plugin_Handled;
     }
-    TR_LoadSettings();
-    TR_LoadOriginals();
+    TR_LoadConfig(client);
     TR_ProbeDependencies();
     TR_EnsureAutoTimer();
-    TR_Reply(client, "已重新加载设置/初始值并重新探测依赖：%s", g_sVStatus);
+    TR_WipeRefresh();
+    TR_Reply(client, "团灭准入复查：%s（更换数据或撤销覆盖须冷启进程）", g_sWipeGate);
+    TR_Reply(client, "依赖复查：%s", g_sVStatus);
     return Plugin_Handled;
 }
 
 public Action Command_Help(int client, int args)
 {
-    TR_Reply(client, "命令：!tank 主菜单 | !tank2 二号菜单 | sm_tank_status | sm_tank_diag | sm_tank_dump | sm_tank_params");
-    TR_Reply(client, "写入：sm_tank_set <参数> <值> | sm_tank_restore <参数|all> | sm_tank_spawn [方式] | sm_tank_clear");
-    TR_Reply(client, "处死：sm_tank_kill <Tank客户端编号|oldest|newest>");
+    TR_Reply(client, "!tank1（!tank、!tankmenu）开局与控场 | !tank2 战斗与规则 | !tank3 槽位与目标");
+    TR_Reply(client, "维护开关 !tank_set tankrun_enabled 1 | !tank_status 查看状态，预设命令独立于分组菜单");
+    TR_Reply(client, "出门后 !tank_spawn 1 请求单只。!tank_set tankrun_auto_spawn 1 恢复自动。先关自动再 !tank_clear。");
+    TR_Reply(client, "起投对照：!tank_set throw233 [1|0]，无参数核对数值");
+    TR_Reply(client, "写入：!tank_set <参数> <值> | !tank_restore <参数|all> | !tank_spawn [单批数量或方式] | !tank_clear");
+    TR_Reply(client, "处死：!tank_kill <Tank客户端编号|oldest|newest>");
     TR_Reply(client, "玩家自杀：!zs 或 /zs");
-    TR_Reply(client, "预设：sm_tank_preset <save|load|delete|list> <槽位> [名称] | sm_tank_debug 0/1 | sm_tank_log 0/1 | sm_tank_reload");
+    TR_Reply(client, "日志：!tank_set log_events/debug/trace_events [0|1]，原生审计常开");
+    TR_Reply(client, "预设：!tank_preset <save|load|delete|list> <槽位> [名称] | !tank_debug 0/1 | !tank_log 0/1 | !tank_reload");
     TR_Reply(client, "说明：本插件不伪造投石/动画；无法通过公开接口实现的功能会显示为不可用。");
     return Plugin_Handled;
 }
@@ -439,9 +517,11 @@ public Action Command_Suicide(int client, int args)
 void TR_RegisterCommands()
 {
     // 普通玩家是否可用由 TR_CanOpen 在回调内检查（只读模式）。
-    RegConsoleCmd("sm_tank", Command_TankMenu, "打开 Tank Run 综合控制中心菜单");
-    RegConsoleCmd("sm_tankmenu", Command_TankMenu, "打开 Tank Run 综合控制中心菜单（别名）");
-    RegConsoleCmd("sm_tank2", Command_TankMenu2, "打开 Tank Run 二号功能菜单（模式/处死/锁定）");
+    RegConsoleCmd("sm_tank1", Command_TankMenu, "开局与控场");
+    RegConsoleCmd("sm_tank", Command_TankMenu, "打开一号开局与控场");
+    RegConsoleCmd("sm_tankmenu", Command_TankMenu, "打开一号开局与控场（别名）");
+    RegAdminCmd("sm_tank3", Command_TankMenu3, ADMFLAG_CONFIG, "三号槽位菜单");
+    RegConsoleCmd("sm_tank2", Command_TankMenu2, "打开 Tank Run 二号战斗与规则");
     RegConsoleCmd("sm_tank_help", Command_Help, "Tank Run 控制帮助");
     RegConsoleCmd("sm_zs", Command_Suicide, "自杀（只作用于命令发起者）");
 

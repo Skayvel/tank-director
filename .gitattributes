@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.zip binary
+
+# 原版安装器按字节复建。维护说明结尾的空行是与旧说明的分隔符。
+legacy/251-f/setup/* -text whitespace=cr-at-eol
+legacy/251-f/maintenance.md -text whitespace=-blank-at-eof
+
+# 保留已核验的上游版本头、模板与编译输入原字节。
+platform/** whitespace=cr-at-eol
+platform/*/native/checked/presentation.hpp whitespace=-blank-at-eof
+platform/*/native/mm/metamod_version_auto.h whitespace=-blank-at-eof,-blank-at-eol
+scripting/tankrun/tr306.inc whitespace=-blank-at-eof
+scripting/tankrun/tr_slots.inc whitespace=-blank-at-eof

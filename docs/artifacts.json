@@ -1,0 +1,104 @@
+{
+  "direct": {
+    "myinfo": {
+      "name": "Tank Run Direct 255",
+      "description": "AI Tank control center with Chinese in-game menus (M01-M11)",
+      "author": "Tank Run Project",
+      "version": "2.6.0",
+      "url": ""
+    },
+    "sha256": "7bcc424fec8023976944b122f3d40b308ae96edfab207f46c2c9b8b4b5b9d52a",
+    "sections": {
+      ".code": "fe5bbc2e153421561ef02aa3989a43ac77e1b6c00431b250e55e53c7b1acaede",
+      ".data": "b52c8009b59f1fae7b21c34cc5a39e75a6a43c5c208f3bf85470f3c8a63055ec",
+      ".publics": "926c970d1acaad1ae5a0e96bba6e996bc0ad1350e836256ceaab4be8c8ef1a94",
+      ".pubvars": "69273d3815303c51352e806409f335a0e50fdcec673badecd5af8a3bfd2cf3ac",
+      ".natives": "94e2d554e0f141f72bc89995c04312bdb4398b6f55a02d37581dfe5844922153",
+      ".names": "53c533ff3dc8135b2c55daaa8ad6ef61bd8776b7484cb7d84e6ae49611560256",
+      "rtti.data": "8393b87b69b402e80aaf1bd0339b2d53224275ad2cae9b904a494bbddb5376b3",
+      "rtti.methods": "01f08ad3f1933e25a5df6fbbbf1840ce7963cf114773e46f56dfff0e0221c86a",
+      "rtti.natives": "ef3c2646465ab0f08adcf782396041854d9754ad82f9dc6c47b125caa41a2359",
+      "rtti.enums": "4ff61a33b9ebbd360e6a9f44a60d570e39aef9b6da577ffbed7c6071c2920484",
+      "rtti.typedefs": "2531f2d0932744fdd1dd71ad69b1660ca36b0039d5991d9238c3d73079977cf4",
+      "rtti.typesets": "8e9403fb3b25eddcbef5c34942960ed2105fac51e27abcf407d8cbd865046f3b",
+      "rtti.classdefs": "9a56ad1e38b5d61acf4608778ccc0154f440a4416d93187d805bf340cf0d2559",
+      "rtti.fields": "8cd21735d0b2aa3ea1c0826b21c38b139edb0da149bc29ad769df70cab3354fc",
+      "rtti.enumstructs": "17716977de663518dab64c614e34b8d238ed3d55c8a724311493865768a75970",
+      "rtti.enumstruct_fields": "f44c76a22cab9ed63867174cd080e7aa1515923a7fa6578644437ba1b9ab2b23",
+      ".dbg.files": "423f957d80ef581692907821c24db62de955c70c233f2c2a7f12f23de58517c9",
+      ".dbg.lines": "e4e8aaf79e4aaa6744fa033f174ee0e7232054125a2f256f087c2d4422775512",
+      ".dbg.info": "6629407464c0b27500b619494d922b1c73e05c86aaa1592454097a78bceae546",
+      ".dbg.methods": "3a2cf0a429ecbe96ac65b4e8949c5c19d0768739eb888d6a512b9cc6fff2847f",
+      ".dbg.globals": "eced787a98ed4be4565af4a8541a6b9ed8cce67d5fd0459103359ce3bd67fa6c",
+      ".dbg.locals": "710f7c843afc3c2d9be7c2257d579e585cfa758cbd7c0eaf42155e61b5010920"
+    }
+  },
+  "standalone": {
+    "myinfo": {
+      "name": "Tank Run Standalone 255",
+      "description": "AI Tank control center with Chinese in-game menus (M01-M11)",
+      "author": "Tank Run Project",
+      "version": "2.6.0",
+      "url": ""
+    },
+    "sha256": "1f8bf58d4997820f0bc687501eece0b9ade294eff7aca484b1be20f901668ab2",
+    "sections": {
+      ".code": "95878859180c1cf70aa960cdb313900340cf8441e66da40baa5e879e91c0b70c",
+      ".data": "de8a656c14e8de0da45fcc0689827dbd9fda78da7074f6fbfe38262acc1660bd",
+      ".publics": "ff44e82422001d51f4922e9aca56ef360cd8909f5be54c517f76fdcd31218098",
+      ".pubvars": "5a713617dc2eff74199d76f5f875a0e915138cc46fa359503501feb2237e3fae",
+      ".natives": "a6ca7154bbd8387ff0933a848381cfafcb92cf8cdb271fbc829f9b1a3d3fed84",
+      ".names": "3f237cd6373b2e3de5a7008e1d1e37aa6069d8703839e6503de14def8dc01405",
+      "rtti.data": "8393b87b69b402e80aaf1bd0339b2d53224275ad2cae9b904a494bbddb5376b3",
+      "rtti.methods": "5da47906a64f1581c1ca234d3b58d6d74dd11d18351c70afc75c72b22853404a",
+      "rtti.natives": "bf498029b2b383c5bf8dc5b5ec095d3faa5ea96dd43311f09ac17862b2f71a01",
+      "rtti.enums": "1394a23f725494fba4aa288214878fc10c292e6fa10e37e9748f3fbdccae071e",
+      "rtti.typedefs": "1b0b8fbbbf3f2dccbb8d42f70c4dc4f68ca7f7566c4862b38d0d84f46436405c",
+      "rtti.typesets": "7b2fafa8dfa5ccd63b0749e8bd03e297d1bb09c353e434855cc07c212d4db07f",
+      "rtti.classdefs": "c5f91dbe4a39f1f97b68ec435f6ae8b6e9b38a58759fe7c40a293d4c1a29d1ae",
+      "rtti.fields": "f23e340c21f6f062c19cfffffeba82101c448e687cb293e1b00fe1a821d9c349",
+      "rtti.enumstructs": "3deed74719f38621431565e3690f7af5aae306cd545d6e307c3dd486d4d43719",
+      "rtti.enumstruct_fields": "2f04c63e74c6f5bce6aaf4c839d3ab1c208b69f0b2d2cb595775b06dda61669a",
+      ".dbg.files": "bf7812569ce8383c898a148b65dc693316bb545761d3313fc066b6a059c523b3",
+      ".dbg.lines": "31922a71e0a9c67e1b25cabf9a3437f1b0e5cb4e06c11ab6003b42fe6f419294",
+      ".dbg.info": "14b4aa4b05a4ec5f9257fbe779e2df6a6e112f5f8e658989e621740feb86a206",
+      ".dbg.methods": "9bd02f0ae65efd0e01c683474f45a120e6d0d6432d57633fdf63adcd71e0bca6",
+      ".dbg.globals": "3ef622287671eed66978efaca77925b53d6277cda8a2200df11d956b1731ebad",
+      ".dbg.locals": "d1c9200fd8ab4032209389aa077073dcd8735a5f410c19351a0e2480b510dc0b"
+    }
+  },
+  "standard": {
+    "myinfo": {
+      "name": "Tank Run Standard",
+      "description": "AI Tank control center with Chinese in-game menus (M01-M11)",
+      "author": "Tank Run Project",
+      "version": "2.6.0",
+      "url": ""
+    },
+    "sha256": "7a10586f97c31fd3d83dcc7fb330976ec50842b0eea3e83607e5e94f1662f71a",
+    "sections": {
+      ".code": "ac76a6b67959fdd4bbf8c0ebe9aa5444ca73cb37025b085ae7659ae9286c7e6b",
+      ".data": "09b18a91799b31595d2ad7e0f8931e6460522158310434e3fb8eef45dc1b7c8e",
+      ".publics": "39ac8e6e06d9fe39135d26bb2511b76af4b5ab9261e53db6c3b28bc304a28889",
+      ".pubvars": "da801123c99ee6ed160a81cfd6d1c3ae35d96041cc967495b3d38d2a305d53df",
+      ".natives": "303de1ec84ea8ebebc0708a1bfb532ae33f5ec0195859f3c171d30310e1cbc45",
+      ".names": "145cccdfc48b9a1f32185725cd141b975561ed951b08111c1ffda5508a2ddb5f",
+      "rtti.data": "693beebe3a6eafd1a7865a85d85535aff48a04c17e74eb0680f64ae9d9a7b86d",
+      "rtti.methods": "b73a9520627b17d8b0ff6b461506feb7bbc6177bc43914bbbac8e97e927684c2",
+      "rtti.natives": "dd23c33d22645fda9f6019b109539279d8853d85a37b2b90f520834997507b24",
+      "rtti.enums": "1b5a4f380ef0c1ae0501bf1fdd2359f273b605c40eab23a20d7ef0be0195aadb",
+      "rtti.typedefs": "e1ae5ce9c1949cfbffb0901598c5ecb64e35a83ffe8483a9514eb18df49b36d2",
+      "rtti.typesets": "9dcc54b5fe9b58d6006910bc432e99873ee495f96857f37187f24c7e4e525f92",
+      "rtti.classdefs": "0d6198184c9bbb9b5b5b58be27d061b786b80134bf7c55fd4fed77d512b60f52",
+      "rtti.fields": "c557e2c18db4f210dfe3b0d7ef5a9d459c0ef1c5190e6d928f6f10b6fcaf8143",
+      "rtti.enumstructs": "1c8fc8c81ae99e66a8ba8887bead8219e634bcfb95e141a0f7412fbe74ac5dce",
+      "rtti.enumstruct_fields": "b6a7b42f483e3b4e5129196da55f939ecd1454d2b7092ee59df1310e911f5dc6",
+      ".dbg.files": "6dfda0f253e2c526dffa9796adff06b881bbf70d0a6e26f6e7048d87d04205b1",
+      ".dbg.lines": "724d7bd2541a859b1c1878e1675d741967e0c6fd5fcf9f26998713c414537d8b",
+      ".dbg.info": "020a01856b09525d1d04687067f844f416a2aac6183943495642eba818b47b7c",
+      ".dbg.methods": "f7e8e951c41662c554dd715b917af513f7da65c4bfc416f2db74a29c5a6d1a59",
+      ".dbg.globals": "6784142fe1a857ad82edb32a5a7798602924247dcabdf5cc67810e3a8e3db2be",
+      ".dbg.locals": "959ac07b8de21db5f73c4317a6760fe1413d4d9edbb5aa29bda719bc42383720"
+    }
+  }
+}

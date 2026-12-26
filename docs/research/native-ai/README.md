@@ -1,5 +1,7 @@
 # 原生机制导航
 
+> 历史研究记录。适用范围以文中构建和日期为限，当前版本见[手册](../../README.md)。
+
 按机制组织的入口。每一节回答三个问题：**研究了什么、确认了什么、还缺什么**。
 
 结论的可靠性分级见 [研究方法](../method.md)；本页只做导航，不重复完整证据链。
@@ -7,8 +9,6 @@
 ---
 
 ## 1. Director 与生成
-
-**研究文件**：`analysis/D01-D02-update-tempo.md`、`D03-ZSpawn-generation.md`、`D03-Tank-count-lifecycle.md`、`D04-ZSpawn-position.md`、`D05-tankrun-branch-audit.md`
 
 | 环节 | 入口 | 状态 |
 |---|---|---|
@@ -25,8 +25,6 @@
 
 ## 2. Action 与调度
 
-**研究文件**：`analysis/tank-action-dispatch/report.md`、`docs/tank-behavior-map.md`
-
 | 环节 | 状态 |
 |---|---|
 | 卡住通知：Locomotion 组件 → NextBot 广播 → Intention → Behavior → 根 Action | 静态验收通过 |
@@ -39,8 +37,6 @@
 ---
 
 ## 3. 感知、目标与瞄准
-
-**研究文件**：`analysis/T02-T03-baseline.md`、`T03-T04-aim-override.md`、`analysis/parameter-control/stage3a/vision/module.md`
 
 | 环节 | 状态 |
 |---|---|
@@ -57,17 +53,15 @@
 
 ## 4. 拳击（CTankClaw）
 
-**研究文件**：`analysis/claw-phase1-20261114/`、`claw-phase2-20261114/`、`CL-SUP-002/003/005/`、`analysis/claw-supplement-r1/`、`analysis/parameter-control/M07-01/`
-
 | 环节 | 状态 |
 |---|---|
-| 起拳入口 | 普通近战 Update `104743ae`；障碍/接触 `104743d0` 内 `10474627` |
+| 起拳入口 | 普通近战 Update `0x104743ae`；障碍/接触 `0x104743d0` 内 `0x10474627` |
 | 起拳距离门 | 普通主动起拳用**固定 50.0** 比较碰撞边界距离；不读 `tank_attack_range` |
 | 武器入口 | `CTankClaw::PrimaryAttack` `0x103e3860`（gamedata 签名即此处） |
 | 挥击初始扫掠点 | 用全局 `tank_swing_range`，四处读取点 |
 | Sweep / 过滤 / 命中登记 | 已恢复边界 |
-| 伤害写入 | server `10041c80`，写入 `10041e08` |
-| 脚本门 / 关联目标 / 生命状态 | CL-SUP-005 已分开 |
+| 伤害写入 | server `0x10041c80`，写入 `0x10041e08` |
+| 脚本门 / 关联目标 / 生命状态 | 三条路径已分开核对 |
 | 完整执行链 | **未闭合** |
 
 **最重要的边界**：命中登记不保证扣血；`weapon+1574` 不能当拳距字段；打空、命中但伤害被拒、同行拳石竞争、已请求未离手是四种不同情况。
@@ -75,8 +69,6 @@
 ---
 
 ## 5. 投石（CTankRock）
-
-**研究文件**：`analysis/parameter-control/stage2/execution/`、`stage3a/conditions/`、`stage3a/claw/`
 
 三层必须分开：**AI 决策 → 动画离手 → 物理飞行/命中**。
 
@@ -95,8 +87,6 @@
 
 ## 6. 伤害与死亡
 
-**研究文件**：`analysis/CL-SUP-005/report.md`、`claw-phase2-20261114/report.md`、`analysis/tank-stuck-cvar-re/`
-
 | 环节 | 状态 |
 |---|---|
 | `AllowTakeDamage` 链路 | 名称 → 句柄 → 同一宿主对象 → 调用现场已连 |
@@ -113,8 +103,6 @@
 
 ## 7. 导航、梯与卡住
 
-**研究文件**：`analysis/T04-ladder-state-machine.md`、`analysis/tank-stuck-cvar-re/`
-
 | 环节 | 状态 |
 |---|---|
 | 六态梯 dispatcher | 条件、回边、退出时序已解释；**退出当帧即使下一状态为 0 仍返回 true 并跳过共享跳爬块** |
@@ -123,7 +111,7 @@
 | 卡住/移动失败时钟 | `OnStuck` 与 `OnMoveToFailure` 启动**同一个**计时器；成功/unstuck 重置 |
 | 七个 `tank_stuck_*` / `tank_stasis_*` ConVar | 原生构造、缓存读取、分支已连 |
 | 自伤 | attacker/inflictor 指向自己；type 2 amount 为当前 HP |
-| 追击 NAV 失败生产者 | **未恢复（U02）** |
+| 追击 NAV 失败生产者 | **未恢复** |
 
 **最重要的边界**：出生 NAV（Director/ZSpawn 选位）与追击 NAV 是两套东西，进度分别记录。
 
@@ -131,9 +119,4 @@
 
 ## 8. 怎么继续挖
 
-每个机制页的末尾都能追到具体报告。继续工作时：
-
-1. 先读 `indexes/frontier.json` 与对应模块的 `frontier.json`。
-2. 复用已有档案，不重新提取。
-3. 一次只闭合一条边，交付「可实现语义」或「明确的下一依赖」。
-4. 新结论按 `D`/`I`/`API`/`R`/`U` 标注，并写进 [已验证结论](../verified-findings.md) 或 [未解决问题](../open-questions.md)。
+从[已核对的静态结论](../verified-findings.md)与[未解决问题](../open-questions.md)选择一项，先限定构建和观察范围，再按[研究方法](../method.md)标注证据和剩余未知。

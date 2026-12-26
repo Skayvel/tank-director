@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Execute only on the dedicated native profile. Reapplied at map load.
+tankrun_enabled 1
+// Mandatory native audit is independent of these optional diagnostics.
+tankrun_debug 0
+tankrun_log_events 0
+tankrun_trace_events 0
+tankrun_default_expert 0
+tankrun_capacity_enabled 0
+// tankrun_infected_guard defaults to 0. Do not overwrite an explicit choice.
+tankrun_player_limit 1
+tankrun_auto_count 1
+// tankrun_auto_limit defaults to 0, subject to the native and edict gates.
+tankrun_auto_interval 2
+tankrun_fast_slot_reclaim 1
+tankrun_rotate_oldest 0
+tankrun_tick_telemetry 1
+tankrun_tick_window 5
+tankrun_human_seats 1
+tankrun_auto_spawn 1

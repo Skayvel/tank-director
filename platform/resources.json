@@ -1,0 +1,918 @@
+{
+ "bin/engine.dll": [
+  4818224,
+  "d451800729322f25bfc65d58a408edb4f4243a8ea8c26fabccbba4bc7ecc1db3"
+ ],
+ "bin/left4neko.dll": [
+  2194432,
+  "f6f80f514088deb8ccfdecd7cd9c2eb9b43fedafd7c529eb1fc9f7300c0d2b50"
+ ],
+ "bin/tier0.dll": [
+  299824,
+  "63d4bc489dfd43045d8b2cc8feada92736736cdcae20c3de0ce1e491c1358d9c"
+ ],
+ "bin/vstdlib.dll": [
+  212784,
+  "37d0c98ddfe7fa199d741dfc24526eb435f71f66d2d0e3d0500c4c1be33cb6c5"
+ ],
+ "left4dead2.exe": [
+  136192,
+  "f0dd2229ef7d77b4f0b68e231a7d5806ce3e703e6566fe952ab84113d764bd51"
+ ],
+ "left4dead2/bin/client.dll": [
+  8305664,
+  "4d01ed9fb856d57ce549b8587c386f361083ee581b001295fac0eff4c835d52d"
+ ],
+ "left4dead2/bin/server.dll": [
+  9130800,
+  "6c543884961f87b8a86cebfc980eabc8501b63387397f1ee583d9e32cecc9950"
+ ],
+ "left4dead2/gameinfo.txt": [
+  1670,
+  "e1d1bae00e7de0d3ec6fd2b335ec5377be0ef1b94a17f6a2df6d2496403ee887"
+ ],
+ "left4dead2/maps/c2m2_fairgrounds.bsp": [
+  30280796,
+  "5db9a9ab922eada6ca6a001b12b0c73eddb40c04a8b557a146c6e6834aab1cef"
+ ],
+ "left4dead2/steam.inf": [
+  424,
+  "d43eb3363ecba1a3c6aa552d19bb6984b89cea170ded9e881733406f173f1f4f"
+ ],
+ "entry.template": [
+  70,
+  "d20a4c41cd6646f4903cc751737218c02685b7b830de5688db08a81b94af1a63"
+ ],
+ "gamecfg/sourcemod.cfg": [
+  5375,
+  "8711981ec7c046526bf5bc49165d492530d5cb3588e9cf19ca4e249cafd05b7b"
+ ],
+ "gamecfg/start.cfg": [
+  41,
+  "cabe3b3e4b8f1375ba25d9f11a082547de3e7dc9b5d10f48a3d6607ee4c2eb84"
+ ],
+ "metamod/bin/metamod.2.l4d2.dll": [
+  342016,
+  "723b72a81182597d9d95893871066b048b7731978778fec4ce14e8acb0671529"
+ ],
+ "metamod/metaplugins.ini": [
+  91,
+  "ecfe763e6d494e870fc303a2b0efff8ece58280f86625da83db323f58e94e8b9"
+ ],
+ "sourcemod/GPLv2.txt": [
+  18326,
+  "9f2e250993c6206fac643824e05e5a0d7d3e0895d9e09a5ce4b12bc2610afc11"
+ ],
+ "sourcemod/GPLv3.txt": [
+  35821,
+  "0b383d5a63da644f628d99c33976ea6487ed89aaa59f0b3257992deac1171e6b"
+ ],
+ "sourcemod/LICENSE.txt": [
+  2080,
+  "7865f14751c28067d0d49cb23bfd696ca4153455d77ace78c2e9648765cb98b0"
+ ],
+ "sourcemod/configs/admin_levels.cfg": [
+  1517,
+  "0adf8eebb91efd2e64da3595f54c2608713f4c02339e85400806f74ee82321c5"
+ ],
+ "sourcemod/configs/core.cfg": [
+  5117,
+  "c46ec07a9a06228d7cde86e8ad3c27ea83499042bd1e53ea2c2021027ea4b997"
+ ],
+ "sourcemod/configs/databases.cfg": [
+  587,
+  "804e721a93566e8238b7392dc3fed0e6c95c4c1ac2b18b55c34f995e6531f0d5"
+ ],
+ "sourcemod/configs/languages.cfg": [
+  1164,
+  "1b9bad4e535b445be632550c94bf133bd6bc2a01bfb719824b124c65a93fa6d2"
+ ],
+ "sourcemod/configs/maplists.cfg": [
+  1467,
+  "73fa11a11c697bc7a618ef9ce7679bf4141c3a1c2c0b0bfba3603f357fb87756"
+ ],
+ "sourcemod/data/left4dhooks.l4d1.cfg": [
+  76229,
+  "c63e8228eb06bcad8ce4152e34a25b22206ab0d7ecc5032c7e21087a7b2b4b63"
+ ],
+ "sourcemod/data/left4dhooks.l4d2.cfg": [
+  68761,
+  "fecbe6d63e7736a49f6fa721d91ac71537da6e6f78870359584ede5eed2a3451"
+ ],
+ "sourcemod/data/tr251-listen-255.txt": [
+  14,
+  "e3b0d439212c1cf9fe4c45c2b64c7f6c3ac4286f068618541103043d8296c1ec"
+ ],
+ "sourcemod/extensions/sdktools.autoload": [
+  0,
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ ],
+ "sourcemod/extensions/tr263_f12.autoload": [
+  0,
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+ ],
+ "sourcemod/gamedata/core.games/blocklist.plugins.txt": [
+  9725,
+  "259bbe2c1ee65a66ce0651844b68505ceb901b7e1baca51f93dcd098398e6a77"
+ ],
+ "sourcemod/gamedata/core.games/common.games.txt": [
+  7463,
+  "e89ca86a2777638c8a86c13e493bad89d93bcf62937e4c7436a4c96385d73016"
+ ],
+ "sourcemod/gamedata/core.games/engine.bgt.txt": [
+  897,
+  "131eccaa74953ff255082edbf74ad26924c29112ee2daf9fbb615fcb630d7048"
+ ],
+ "sourcemod/gamedata/core.games/engine.blade.txt": [
+  996,
+  "3bce4cf5070eb02943226e0dc2be4bb494e82699b6ca80e5c09d6945976d0f4d"
+ ],
+ "sourcemod/gamedata/core.games/engine.bms.txt": [
+  612,
+  "f67a0c9d2f64be5ed8a48109fda4a56ec4d314c784521f1ae27892c1d3596a0f"
+ ],
+ "sourcemod/gamedata/core.games/engine.contagion.txt": [
+  945,
+  "899dadb81b32589b1be2abcd82aaeccc328d0fc8bc366a4d23aeadb16b48c53a"
+ ],
+ "sourcemod/gamedata/core.games/engine.csgo.txt": [
+  1487,
+  "e7fbcf480d8915bee7b2c11ff65b4a7e4bdc8c4456244f1849af206ced3cd92a"
+ ],
+ "sourcemod/gamedata/core.games/engine.darkm.txt": [
+  968,
+  "1c8ea1e967609c00d15b6ad41e92532efc60a53a59b4002ce62f8771fa858f3d"
+ ],
+ "sourcemod/gamedata/core.games/engine.ep1.txt": [
+  2906,
+  "fcba2717d50456ab1dc7fa18cb510662cf95ea1bfc87b9b4b427d485facc1510"
+ ],
+ "sourcemod/gamedata/core.games/engine.ep2.txt": [
+  1274,
+  "256dc90fd5ddb3e314f73a12fdbdafd1175829cef88e2ade151503d3f5fa0a57"
+ ],
+ "sourcemod/gamedata/core.games/engine.ep2valve.txt": [
+  1542,
+  "c256342ca3aaf0401c93ac543727234e8175f8a0b26928665f26dabedf90ee00"
+ ],
+ "sourcemod/gamedata/core.games/engine.eye.txt": [
+  925,
+  "0560f5744d4d52b1462d03661a8080bbebe7069ee8096404a0c099f85527e91d"
+ ],
+ "sourcemod/gamedata/core.games/engine.insurgency.txt": [
+  1099,
+  "3541cd8bd6037614d92997c55516fd0368e220d972eb511c7e68c9abe3e27288"
+ ],
+ "sourcemod/gamedata/core.games/engine.l4d.txt": [
+  1001,
+  "7c1c6d47818136a1ae5773c17d3f863110d4ce60f8859d99dbc40df1354ef830"
+ ],
+ "sourcemod/gamedata/core.games/engine.l4d2.txt": [
+  1028,
+  "5573ae78a762668d7aafcdadab631c0ed24f8140be59dd3e399b3c8d17a6f597"
+ ],
+ "sourcemod/gamedata/core.games/engine.mcv.txt": [
+  1063,
+  "4cae0aea68ca120ac5fb97bb9538689b0ab8835f8229b10ec895f18ac606a101"
+ ],
+ "sourcemod/gamedata/core.games/engine.pvkii.txt": [
+  633,
+  "920e627f5476ed17e6ae003d73021e48d6fadc20afac0c0d618fc76de5638b90"
+ ],
+ "sourcemod/gamedata/core.games/engine.sdk2013.txt": [
+  1318,
+  "91052c9706cbe662a09b2e91b269c38837c04491d4c85c7763f9079b8964b300"
+ ],
+ "sourcemod/gamedata/core.games/engine.swarm.txt": [
+  1288,
+  "fb56b1dc0eeb8705a75a43d2b9fa3e66bae69f83ad23503fb61da335d21706b2"
+ ],
+ "sourcemod/gamedata/core.games/game.dinodday.txt": [
+  864,
+  "216011ab27c024470fc093c47f17515bd0e138896c2a9ce7ab5a50028fe2ebe9"
+ ],
+ "sourcemod/gamedata/core.games/game.gmod9.txt": [
+  250,
+  "43bd7c397efeb38982f790f8bfd9da469a7ebcdbbdc585ab0b482fe9d4f3e112"
+ ],
+ "sourcemod/gamedata/core.games/master.games.txt": [
+  1564,
+  "7a02118ea7e902c1035a8e180226061780799d8532daf5f2b40e4acffc37ee7f"
+ ],
+ "sourcemod/gamedata/funcommands.games.txt": [
+  2349,
+  "0cc91533ba85b03515403129a9369e1a32fe4c2cb9a3cfb2778dcb2d50046af9"
+ ],
+ "sourcemod/gamedata/left4dhooks.l4d1.txt": [
+  126937,
+  "235dd88c6ade1175d9ddddf47c8e9c350c2e194ac492d82ecec6ff10f5e46c03"
+ ],
+ "sourcemod/gamedata/left4dhooks.l4d2.txt": [
+  206025,
+  "79c401eebe30ef2aff827b92d6b6c98288ad4c001f39a1945b4fdfdb7e10882b"
+ ],
+ "sourcemod/gamedata/lux_library.txt": [
+  5326,
+  "e2f0d32aa20ef1d13a6bb14c0294b46f54fbbabca3347909bf70b778cdb651b7"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/common.games.txt": [
+  566,
+  "51a18f7108100b59bf19c935106173861e7c5e3e139b26cfa51b9f4f1e11c46c"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/engine.blade.txt": [
+  2957,
+  "fe641ecd319ad9e5b6ccd27bbb331d724b38175a62aa14c66365e0e6871f4e67"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/engine.contagion.txt": [
+  1736,
+  "98f510f0f9fc1234e05d74d839c81dbfffe8686b5ea2b600ef1a5a5448e4d18a"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/engine.csgo.txt": [
+  3289,
+  "6516c5bcdd85d4c8bd5513af55416792118c43a352fca8f92978a1b0b270f2ba"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/engine.darkm.txt": [
+  730,
+  "b88dd629ccb2b71e60be6aa6b34c7886515dcfdfeaadbd344f34b60bba6e97b4"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/engine.ep2v.txt": [
+  11745,
+  "0d697d356ae9cf1422ed61d2153f3e57ec39dbd0b7f034bfa3d23f08f174a963"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/engine.insurgency.txt": [
+  2889,
+  "444bdd48688ac23e83d575e5a64fc7201b443f5167a2e457d038f034d6aad629"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/engine.l4d.txt": [
+  1885,
+  "ff814f5331ae5e1177ffe7353fd3f62354f3b47ab59cbde8166a28d4a990b3f0"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/engine.mcv.txt": [
+  1940,
+  "afb7e7dba7761c75d17d71da0d5f51a7ba76e9c0ba22c2f9cc53b9e0c3055ad6"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.ag2.txt": [
+  1813,
+  "5e1170684fd6fef663ff4b6b97573454a9b69123adf0f54650ebe82acfed8279"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.alienswarm.txt": [
+  1156,
+  "c2046e119c7093f106fa5bd1848500c4a1b02bf4dada4b28a108e02ef4ed2eaf"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.aoc.txt": [
+  1452,
+  "19fc2b48e4353e1f01fc2c5e04c6ca73c67ed7b8762f3aa321ec9f1198c9d20e"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.bms.txt": [
+  2418,
+  "65dab5530dfb08cc0a626f61b3504a8dba6756007f6d689ec55ff5f9646e306d"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.cspromod.txt": [
+  1447,
+  "83404e835e82ba104e792ebe97915c9928bedce922b3507d85a70ca6ad5c886b"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.dinodday.txt": [
+  1057,
+  "d91a3e01fd1af73d539926cec52b5d1845199f3ae44905db20e196ec27dc1386"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.doi.txt": [
+  2317,
+  "d2cb13364c4ba1c1d8ef8ff3209a5132c1dea640a598cc17f3b260d5ebfa0dc1"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.dystopia.txt": [
+  1732,
+  "27fbc149b77b6a1a696f24a77b283985a1213de7b96f02c1847d3d7cfeb21c4c"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.empires.txt": [
+  1658,
+  "bbcc9c403c0e5560912e5f8bd51af4c7ab60b2759e2fe710891fba8323011c52"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.ff.txt": [
+  1037,
+  "8aeba23d2a8a36e574945f16b2a292553b2cfc74819647c04811a98041c88811"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.fof.txt": [
+  1907,
+  "ffbb0d650fb366278d12560af6d858477d5c4f80fee4f49e982b53e2bfec9881"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.gesource.txt": [
+  1916,
+  "1d883da23ddae2d4f96327ecab1e86c0c8e594446b2aaebeb65fb34f59c97a9f"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.gmod9.txt": [
+  1530,
+  "da1925f3a1a479d120ed66597e26a5e93ea57eb7e82918aa82fcd733b30e6bf5"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.hidden.txt": [
+  1306,
+  "97b58c316b6dcbb768b2489612fcd748aaef52826d74b1f1fd7234a3f1110a46"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.hl1mp.txt": [
+  2944,
+  "9cc0f39ec97b45a42ebab520ebcee501f3f060e6d372b4c4ee1e3aed2adb2a9a"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.hl2ctf.txt": [
+  1530,
+  "595f7afd8540c476f044ebb1a2c856ab786440841f027c2d97ce9bdf28811aac"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.insurgency.txt": [
+  1325,
+  "9353e9ed15db063e7f0910f1ca682f80da13533cfe537a50c3384ae4aaac8a8b"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.kz.txt": [
+  1218,
+  "3754589ff6c10296705fb8183c22df1696a4c3bf730a67c1eb0eba6c4d955bc9"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.l4d2.txt": [
+  2443,
+  "028c08979b6cf7a3fc0baf2ee757705261da47fba48db496e2f6e3dbde4d88ff"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.modularcombat.txt": [
+  1110,
+  "fe21cc59130ebaadc828a35256f603cd908f380950f1d3d138cbaf389b64bca0"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.neotokyo.txt": [
+  965,
+  "52adb2546272874fc2e1cf63e0e5fdfadaf8276f3d8639c5e3bda9047d29c031"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.nmrih.txt": [
+  2794,
+  "7d6f6b2882ca286f0ac3724a2a9d7925a8226210ea0de6fae48c7786aba53640"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.nucleardawn.txt": [
+  2167,
+  "fbdbbc4a28f95231f3ed5190e466d2bc9edd5612a210655eb18092b698324719"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.openfortress.txt": [
+  3852,
+  "a54f70a85bd45288c95aa2afab6f5329d8e40ed76a75dbda1ee295d88d1695fc"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.pf2.txt": [
+  2301,
+  "becc796823054b8fbef8688e63788d69be0cf7d4bcceded6b2bf8011e749719c"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.pvkii.txt": [
+  2948,
+  "9f07eadc94f5e03f50dbcfe5e190f8d75afde409f3665213a7b58f97659f1933"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.reactivedrop.txt": [
+  1261,
+  "4373bd5eec0f78bf0352c3dfc454d1a264b1d92cbe2b2c8e7a396d376f18d528"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.sgtls.txt": [
+  1349,
+  "3bb75f6f92c363a369dbb75c74b7669da968d24f2e2a66440fee7db2010bc8b1"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.ship.txt": [
+  2227,
+  "b2d6a55c6a34c2cc5932696ba8d978e07bd11e951831a407a9ef1cf211f8fad5"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.sourceforts.txt": [
+  1374,
+  "5fe77adfa44901e445ff2ebd78e04a0599c88ef121e2248de9d43cac3f1bdf63"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.synergy.txt": [
+  2115,
+  "3af4289fc11a793344b4174bd35f5889d001f86a4ed40e53447188346993badf"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.tf2classic.txt": [
+  3412,
+  "5ce0d0844a8ca54795554009f0cc18830bb587531b6c60538920edf8b6838d54"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.treason.txt": [
+  1118,
+  "23f9b4f71c9cdcb637a328b91735a19158454079b62465a4c658dd56782413b3"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.zm.txt": [
+  1404,
+  "3ad6b13bd57b0606e5254e7deeb0e09e7925e6d9f18f87b0b44d51257558537a"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/game.zpanic.txt": [
+  1900,
+  "88387fe7075d1424b94c77562cafea48a76c02b9d5b7150193cfbe6dd49ed0d5"
+ ],
+ "sourcemod/gamedata/sdkhooks.games/master.games.txt": [
+  2811,
+  "2d06a59127030092336ff2fde7cc3663655eaf71ba58d5bcd826d758dd3efe64"
+ ],
+ "sourcemod/gamedata/sdktools.games/common.games.txt": [
+  582,
+  "bb8600e5e574f1e08211721d664d9a0d84f44504bdf726aedb1c5d60912ab284"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.bgt.txt": [
+  4266,
+  "0d78c6d7d132278fc28753fd9b5cedb3426f4b62e3e0e97e0fc20e62e537ebf6"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.blade.txt": [
+  5481,
+  "31d2ab811884108e585aa4816f948a7171d497dca5a72c124eb97c5ae5c9557e"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.contagion.txt": [
+  5144,
+  "d916ac5719260556cca2e7d761d6cffe80cb2c811330735c20e6b5746d355c9a"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.csgo.txt": [
+  9887,
+  "33053eb4a4ecc604e38c886a5bd35b38ffcf38d368d2a757467b40b05457ecc0"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.css.txt": [
+  3681,
+  "848f13f7c656ec99342ed7c8d4e172a9a2abaf443d3c4def2dcf0449846ea6ec"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.darkm.txt": [
+  5728,
+  "a666ebaacfd5648bd950423c714ef5dded9d590d7380f91745666b9c2c12eff5"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.ep1.txt": [
+  6595,
+  "163c3e653b0c7e88d9761a0a1c59ddef58276dd723e52bc67b1168d7c6bf3716"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.ep2.txt": [
+  5710,
+  "0d831a795d8fcab49865d56441d6417baea7278617c159d54a61c501c4f224b6"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.ep2valve.txt": [
+  3451,
+  "178a60abd782cd8cfacaa0a9f376831cde3521635de3a821face7d937f423a7c"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.eye.txt": [
+  4729,
+  "fd7f031c3871a57d0400ec62ecc8bf105a76602ca2c75f02026d4719bd311238"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.insurgency.txt": [
+  7721,
+  "364f929b0d52999e90ae926f71b55c7e35140dcb2801f06b5e45a40ee1350e15"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.l4d.txt": [
+  7223,
+  "30c55ae0d5888d4b5a5db1a42dbc4a393dece5e260c35f9b3577aaae8eab0565"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.l4d2.txt": [
+  2455,
+  "e9b82a357e0bb0a3ff7d785270e49dd5dd116857c49a8a6f80fb11c4a3cc758d"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.mcv.txt": [
+  6363,
+  "f72be458ef435824f142f36aff6c7dd59564a9345b51d91267c01d78e76a626b"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.pvkii.txt": [
+  2725,
+  "bfc9ba2043dc13b0ac38217b7fc88729b4bcd57a0cd6c1e73594426e2f732ddb"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.sdk2013.txt": [
+  2733,
+  "1349182173e94b65161737f063a045fe825b20579403b95091880cb671acd68c"
+ ],
+ "sourcemod/gamedata/sdktools.games/engine.swarm.txt": [
+  4128,
+  "5ac9aab6335bd0cd4228d67989fc13fc9e41cc9bec7c0f9fcaea7446c29f0b37"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.ag2.txt": [
+  1485,
+  "ff257f5afcfd89149c3448baa172558031039b3cd61e4867ddba4c8068cbe9c8"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.alienswarm.txt": [
+  631,
+  "ccfb4dc84dbc9f52bbd0a8c469cd92e333e399fc2c6fcf89303da2eaba1b9751"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.aoc.txt": [
+  1420,
+  "18cbf07b5468266d98c4d645e82ed2cf8169a2cdb59b24a460ef1f81368ba75a"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.bg2.txt": [
+  2703,
+  "e3d20cdbe250d6293c96c1e282278b48d7d3890d44d57838c91cad24c96798d9"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.bms.txt": [
+  4575,
+  "5a037a92731ca9c215e7b2d88456ac7b0aef24ed6453cbb22d3e66b9bf90dbd0"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.cspromod.txt": [
+  1184,
+  "c5eebe05419130f082125c758b46facd05282dfe9310f5c935d2634498cb9680"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.cstrike.txt": [
+  3660,
+  "b9799a20bb0a7d2f7bd4a4ad4a5804f64442837bedbf26c1451d63593c423e74"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.dinodday.txt": [
+  902,
+  "043435f5f090d168226e72353b532cc95679b93d1cc25e28562ac739c47504be"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.dod.txt": [
+  3512,
+  "c2b878a33ef28b424b72563b63518269f2efebc93df357b3eb018516155b214d"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.doi.txt": [
+  7218,
+  "f8eb93a3b3b2fce6f42270a2fcf04f1386df0db7b718e4505b545e92c796a6a7"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.dystopia.txt": [
+  2502,
+  "20ae0cb69cea6d95d6d0715d5d66ca0a6efed93bd6bb936d6d9dc58c72eeda32"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.empires.txt": [
+  3231,
+  "d41ebb0ad0cecbfd0432316443e25c122b452b9bd0f7efff9728aaa8bfef65fc"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.esmod.txt": [
+  2598,
+  "4f98c02eb6ba78dcba54850898590918691d86448904a4c956feef3ee1e36de7"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.fas.txt": [
+  2244,
+  "0958e5873474d9a9cdeeb94060c2345c6e31d33bf2a5ecfc6f9b69cd9bd120b3"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.ff.txt": [
+  2557,
+  "b935562d3d915167ecc65578d045973d5a2bc4a1fbbac90dfc92a79458eaa446"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.fof.txt": [
+  2373,
+  "ce73a9b39fbc263a7f2d57a71b6089bb76e3de72b83f61f56050ecc35d7531f4"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.gesource.txt": [
+  2137,
+  "75f378187fa94abc9e5b55b79583bf57d346eef56a01eae5d40cf527bf1e1e92"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.gmod9.txt": [
+  4235,
+  "86b638cb069ca03a95acf9d68bd48068660922607812f519533045db131af93c"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.hidden.txt": [
+  2273,
+  "2cb17718dfe141beabfa2b646f005d58b4832e709903dd0d57de80080f6d0721"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.hl1mp.txt": [
+  3877,
+  "cc86a4336be0f89a19e2b0b8a1c77b5609f5b3f91749eb8323b8b41cda47686b"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.hl2ctf.txt": [
+  2768,
+  "d554eb407fb4b1514531eb8f2006f46a7b85aa5b4cd263a9a03fb73fd8d15771"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.hl2mp.txt": [
+  3970,
+  "5a0f1870c175cad58a1d83d7998de25c101dd33a33ac18de3c79fa51ad7bbe12"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.insurgency.txt": [
+  2965,
+  "e63ae733a9264ce3dcac088ee1fbd788603d7fb1c436cf25cee994170520e623"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.ios.txt": [
+  1609,
+  "285be83d741a4af57d2a10b4514686f2fac6a17dcee125d2c6105cc61df71a49"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.kz.txt": [
+  1640,
+  "5fb34679fe492830144cf7e18f18122ebe3a07bc7b8b1d1269cfae8b103e3ca5"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.left4dead2.txt": [
+  5056,
+  "c2ade16878824caa7823b51000b93a5bfd4dd316281816ce2bf5596a1889c5f9"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.modularcombat.txt": [
+  2723,
+  "d69d35aa8ceaca6bdf57549420b8b0657aa3f4a41f115132bb717f6805192ab5"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.neotokyo.txt": [
+  2289,
+  "0c674f41619c60f34564564b64be15903efba55577b8620636c13e01d163d261"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.nmrih.txt": [
+  4817,
+  "43e2df544ee4e33674b5cb48a12905a2d4863a5924ed01cedc6e521cf57712b7"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.nucleardawn.txt": [
+  5877,
+  "b65018799789370b33a7e5dd5d1ba73d7f115fc31e81237c9bfa1aeec1f7962c"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.obsidian.txt": [
+  2087,
+  "bdcdab3732721a4b2908ad2555617dccaaacdfebaf58a6b5fe9ca1c449ede071"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.openfortress.txt": [
+  2963,
+  "d61e7e20d427ae8dfbfd457ef04d20a84253658a7d418e8fa31869f236d08842"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.pf2.txt": [
+  2445,
+  "674fe44273daf80ad16256649256463124008c801987cd3774909b7937afce4c"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.pvkii.txt": [
+  2949,
+  "ed63e0cc38685440743b55fb4ef8d55d85d2362fe54c26995cc7072cb25a27d7"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.reactivedrop.txt": [
+  2302,
+  "8deb30ee87e6e06b8ecc46450d5cba433edcb19e2f8db1a93fcbac13f2783f26"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.rnlbeta.txt": [
+  1796,
+  "95de668a085320b7f175074b1804fb9233fb609c8fb5206f88d89d65d2d98f34"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.ship.txt": [
+  3250,
+  "3dbef269e72fabe123a3e81699388f2f3636004c88d051836207d5fce7ea949e"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.sourceforts.txt": [
+  1844,
+  "c74662fff6bcb4f5dace66797fba917da6c1098add650567db7f2e345f9e800c"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.synergy.txt": [
+  3946,
+  "39763757c691dd12b72a39c4c8bcff177d2bacf0de3ef533f86f29809f99c1ea"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.tf.txt": [
+  4042,
+  "7934205e6df96b32d1692381e901d08f75ff071100dc97ee96a7733a6eab7854"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.tf2classic.txt": [
+  2704,
+  "742240f0b4fa221f827da267e4ce5aebda6713b0a0669c3ea1242d82cd523e73"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.treason.txt": [
+  1681,
+  "8fde64042f17f1523b4bfd80ef182e034481c16621c0529fabc270c12f39720a"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.zm.txt": [
+  2885,
+  "6ed475705e86a21115fa58740c69647c1f6a37368c4c4eaa8d93cef0b2cc854d"
+ ],
+ "sourcemod/gamedata/sdktools.games/game.zpanic.txt": [
+  2479,
+  "89de6ac227eb22c7391accd30e5c471043ba2acfa53c9f6c9f8f3d49472f972f"
+ ],
+ "sourcemod/gamedata/sdktools.games/master.games.txt": [
+  3593,
+  "e1a6bacce747bf26a805b14b0364a9c1c8cfcc7eaa586c30f0cca606be8e3604"
+ ],
+ "sourcemod/gamedata/sm-cstrike.games/game.csgo.txt": [
+  9812,
+  "81664a741dcddd631c4c0f7c275530f0146a8fce2b70a811148ebe1add63c147"
+ ],
+ "sourcemod/gamedata/sm-cstrike.games/game.css.txt": [
+  8705,
+  "00136d45b15c68ac6d29d2348db84da47e43a8d8e4be5e78389b315b48fd58a8"
+ ],
+ "sourcemod/gamedata/sm-cstrike.games/master.games.txt": [
+  523,
+  "186c2cc400b6f963e16fd4bf4f1c65c1a09a39957a230f5dac298001e9801aec"
+ ],
+ "sourcemod/gamedata/sm-tf2.games.txt": [
+  9102,
+  "5a539d2632bd0f5c3d6e28e38aa2c7d7ed5a6018d8d16fe8e4e818d72e51cec5"
+ ],
+ "sourcemod/translations/adminhelp.phrases.txt": [
+  543,
+  "f736d8f7c63e4a03e4248d2f11b7b2753bdd9fe16fae9e13e7f7f66b87ff07f0"
+ ],
+ "sourcemod/translations/adminmenu.phrases.txt": [
+  238,
+  "09ee2385c9c44a71333856957dd08eeaad8a252df1950ad4ea94963d0b4cae8d"
+ ],
+ "sourcemod/translations/antiflood.phrases.txt": [
+  90,
+  "afaa5df8f9348ef719b71b751f5a65f27dd7d5419f9897af21388c05209b4736"
+ ],
+ "sourcemod/translations/basebans.phrases.txt": [
+  1163,
+  "ee2d370ff62e7820dd0fd6c3569e1792c016dec40267b81d11782c1ae9220148"
+ ],
+ "sourcemod/translations/basecomm.phrases.txt": [
+  916,
+  "89bc60b6d48e87369c215c007a6c8d645de9fb33e639923ccb339aeca915b6aa"
+ ],
+ "sourcemod/translations/basetriggers.phrases.txt": [
+  1856,
+  "deba95bfb60f84956fedae09dae0f031a5c3e6a039d5e4a0690f79679362daad"
+ ],
+ "sourcemod/translations/basevotes.phrases.txt": [
+  1357,
+  "7096a58565eb225e266efd5871dc102cdaf3e3ef5913449e5cf7416c80223884"
+ ],
+ "sourcemod/translations/chi/adminhelp.phrases.txt": [
+  467,
+  "4585074569341261018ffb190e8a55511e0728187f0292e968a9911f8effe140"
+ ],
+ "sourcemod/translations/chi/adminmenu.phrases.txt": [
+  238,
+  "fa9ce486adbf429a7906aacb345c1d078aac411ecd564631df78ba9e09ce45a0"
+ ],
+ "sourcemod/translations/chi/antiflood.phrases.txt": [
+  77,
+  "68fde13c5edbdc0058d27d73699677602baaf19e034f6871cbbec49ef481a0e6"
+ ],
+ "sourcemod/translations/chi/basebans.phrases.txt": [
+  969,
+  "5b82e551685a8e5a09064bb4fd1920b7b1ce5204c20f292475824d5dac83ccf6"
+ ],
+ "sourcemod/translations/chi/basecomm.phrases.txt": [
+  850,
+  "1ea9da275c406355ac526c4c12e97835f95fb184cf7a77c2bd3d3a0a176db425"
+ ],
+ "sourcemod/translations/chi/basetriggers.phrases.txt": [
+  1626,
+  "030c14ba6fa11c4ec7c53a59b668182fb7f7b0688d86e90df3fbd2b102e43c88"
+ ],
+ "sourcemod/translations/chi/basevotes.phrases.txt": [
+  1098,
+  "8fb2a8400b613b6b7d2ee8d4651ae19c6c6997f74c62430eccad7e68fdb54914"
+ ],
+ "sourcemod/translations/chi/clientprefs.phrases.txt": [
+  646,
+  "7d275ff6c8ecd70e1bb835d7b3a491bc34f4df996a90efcd4d6b19cf29edb261"
+ ],
+ "sourcemod/translations/chi/common.phrases.txt": [
+  3542,
+  "b85fcc9597bc17ecdb8840ef410d510c548fae8c4774022f6d0fe01e7c030700"
+ ],
+ "sourcemod/translations/chi/core.phrases.txt": [
+  959,
+  "046b4463c7343463dc147ac4fc548aae11bd2cf52516eb14af0d674cd7a4e0f5"
+ ],
+ "sourcemod/translations/chi/funcommands.phrases.txt": [
+  2091,
+  "44c84e57f78d2536b268ff1758033459fd2f33131902d977eaab6655bfea1fc7"
+ ],
+ "sourcemod/translations/chi/funvotes.phrases.txt": [
+  1216,
+  "983a1a27965162a448507df358e5e0df05fa666057a5b723ac6570b2b1f52048"
+ ],
+ "sourcemod/translations/chi/mapchooser.phrases.txt": [
+  810,
+  "d10bb3c70ff74277f54dcdc1ad5d7dc3d5a666e458bcd9ea62e1750856186f11"
+ ],
+ "sourcemod/translations/chi/nextmap.phrases.txt": [
+  351,
+  "8446c89fab2f84e83cb81db00528b401d9227affd8363b8efefbbfc5018c2f6d"
+ ],
+ "sourcemod/translations/chi/nominations.phrases.txt": [
+  1045,
+  "1eb82d184761924eb4be9bc5df53593fe42d80e0e1e9b241772e7b6c3854b7f4"
+ ],
+ "sourcemod/translations/chi/playercommands.phrases.txt": [
+  476,
+  "41ed1bbe4cc80b4b1dfc5b23850dbf979536a3d997460a0c1d993a8c3b01e6ab"
+ ],
+ "sourcemod/translations/chi/plugin.basecommands.txt": [
+  1887,
+  "3054aabd67d9ca11f8fccee6efc6110b41e986d5177527ee4199a2878d2b74c0"
+ ],
+ "sourcemod/translations/chi/reservedslots.phrases.txt": [
+  94,
+  "4cc919dfbfae4f6d2796ac1a3050a991e2b65f4e8fba5f1bbf7a008ca8d21021"
+ ],
+ "sourcemod/translations/chi/rockthevote.phrases.txt": [
+  1037,
+  "e7a810ce9bb4f718cc121bfdd539483fd9d21a60cef87aa76640fb8649c53937"
+ ],
+ "sourcemod/translations/chi/sounds.phrases.txt": [
+  86,
+  "ba6cfa889f155c9b64abb2ab1358cc51c8a5764c71989513406bfd65ea6115b6"
+ ],
+ "sourcemod/translations/chi/sqladmins.phrases.txt": [
+  1269,
+  "0e265d8012d7886fa27748c3e4e5824b732ac5553868e901950dfec2977927e6"
+ ],
+ "sourcemod/translations/clientprefs.phrases.txt": [
+  772,
+  "76757c0dd95770659a4afaf6273584e3e809fe77e86d0b4b87f7a1f7ebb9fd91"
+ ],
+ "sourcemod/translations/common.phrases.txt": [
+  4074,
+  "4cd5a414dad2a0c17866c70db828dd6762de3aef859f400a066f04d7e4be3459"
+ ],
+ "sourcemod/translations/core.phrases.txt": [
+  1103,
+  "094612086f387c71bf2f1cb27ac8104890218afb773e4116fd2d17a3ed1ea872"
+ ],
+ "sourcemod/translations/funcommands.phrases.txt": [
+  2305,
+  "acd22ffe3253f2b43815a5769dc8aa5fac84af1231f5500f93d5d58527869987"
+ ],
+ "sourcemod/translations/funvotes.phrases.txt": [
+  1455,
+  "b29a5f6f50d61716ea2f59c8d5ff2ba2482b87eb2b383177917ba24b65ef7579"
+ ],
+ "sourcemod/translations/mapchooser.phrases.txt": [
+  986,
+  "e32a73fcd20a3f190d9ccf67de5964694b8a3c616dc8854d6231cc2544da8731"
+ ],
+ "sourcemod/translations/nextmap.phrases.txt": [
+  327,
+  "88ba7206fa4677034d4c930383b4233868506ca7c8504258e5d7348afb9a18ff"
+ ],
+ "sourcemod/translations/nominations.phrases.txt": [
+  1240,
+  "078cf90e2129d3c8acf573cd4aac743a387ad529a6f860f496e20824b035026d"
+ ],
+ "sourcemod/translations/playercommands.phrases.txt": [
+  517,
+  "f3ae6a1d158eab84570eb21ecff19c941ac95771325129973613b7c890a9a110"
+ ],
+ "sourcemod/translations/plugin.basecommands.txt": [
+  2356,
+  "5f091b64901af0b0453418b2f2bf38e9d4eb35eb2b2a218117c731e5900fd7e0"
+ ],
+ "sourcemod/translations/reservedslots.phrases.txt": [
+  87,
+  "7e72829b5489f0007c475b83b45e90c7e49478ebe1927acaed924ba8feab16ab"
+ ],
+ "sourcemod/translations/rockthevote.phrases.txt": [
+  1211,
+  "e6898a24242ebc1bbb66c93380dc3d729553cdb9a6293da2592ec344601d48f2"
+ ],
+ "sourcemod/translations/sounds.phrases.txt": [
+  104,
+  "477f10796ed0ca6c5b8172afc5c20dd0ab0228da64fdb3bc20b18fe0a74523ee"
+ ],
+ "sourcemod/translations/sqladmins.phrases.txt": [
+  1471,
+  "927a946aa4164a2c7ffeb8910625378b4b05a5c2e1ff2b60a2c54345299dc1af"
+ ],
+ "sourcemod/translations/zho/adminhelp.phrases.txt": [
+  474,
+  "d67fc618418c95fff84da80a93d358028126d10eb158f867a7932a7ab4b07953"
+ ],
+ "sourcemod/translations/zho/adminmenu.phrases.txt": [
+  238,
+  "faa57d146cad92f100705b84d3848fa3b663ff3f6864cafa842349b03944b9ed"
+ ],
+ "sourcemod/translations/zho/antiflood.phrases.txt": [
+  77,
+  "7969d24b67c323487466d569bae22fda58fe99968a7e805dd09792494b9da6ff"
+ ],
+ "sourcemod/translations/zho/basebans.phrases.txt": [
+  977,
+  "d577692979a4867e34c5406f73692d30bf1487b77a03f03772c470f51a9a0bd1"
+ ],
+ "sourcemod/translations/zho/basecomm.phrases.txt": [
+  853,
+  "e20032e514f2c130688c93ec3783c9cc7a4f13b79fa897d621c2cc2edf8269a4"
+ ],
+ "sourcemod/translations/zho/basetriggers.phrases.txt": [
+  1559,
+  "0a3e60ec431db89d6519fb754dbdb2f7772a006ff4c5179f1b001fede87c6623"
+ ],
+ "sourcemod/translations/zho/basevotes.phrases.txt": [
+  1135,
+  "616e6bc2639029393f900379e465b36552ae940e52e5c3abac3af3beaf5bf55a"
+ ],
+ "sourcemod/translations/zho/clientprefs.phrases.txt": [
+  674,
+  "710265e8e879c3410ad205ca198b6248eac98201489350911fdfd64b2eb7df62"
+ ],
+ "sourcemod/translations/zho/common.phrases.txt": [
+  3334,
+  "1ca5881d70fdf5e608f3f227edc68047ffaef44dfbab4f9012f540cc6d5cd892"
+ ],
+ "sourcemod/translations/zho/core.phrases.txt": [
+  962,
+  "216b6e7291460e44b5fddfe1c9d1048ffa7fc56cb6ee554b432a45c69558fa69"
+ ],
+ "sourcemod/translations/zho/funcommands.phrases.txt": [
+  2081,
+  "9c3cd574fc4cfdbc47658e3b426b4a828d154a4d4ea58f06277999c733065029"
+ ],
+ "sourcemod/translations/zho/funvotes.phrases.txt": [
+  1290,
+  "ecf776f94634af5ac48f2a44297c66f0dd90c49fcfdde047640c622cf44e696b"
+ ],
+ "sourcemod/translations/zho/mapchooser.phrases.txt": [
+  796,
+  "037ec6bbb38d5f47163bad10e002f84d63f85fa747034e03277b07e8a56ea3a2"
+ ],
+ "sourcemod/translations/zho/nextmap.phrases.txt": [
+  340,
+  "ded30b78be2f3f26a6d487c8a5240a9289ca93bcc56381bc5100c0a6049ce766"
+ ],
+ "sourcemod/translations/zho/nominations.phrases.txt": [
+  942,
+  "6e2839b3ae6c852262eb9c919c93f53317e1337fab9e4f73d0ed6dd0a6fa221f"
+ ],
+ "sourcemod/translations/zho/playercommands.phrases.txt": [
+  468,
+  "ccf347a24f2c74433f5a2ea482334860fc8b63e66cbef664f77e951c74512e6c"
+ ],
+ "sourcemod/translations/zho/plugin.basecommands.txt": [
+  1843,
+  "b9ca05cce7f772a515cfd7ec6f5b3a7ed7f921f7dec302336dafa5435c45b364"
+ ],
+ "sourcemod/translations/zho/reservedslots.phrases.txt": [
+  100,
+  "6ba67d0d2f3d772868cf2145b991c3bd7c34c38eed0b87017c2c8bfb6ffe7cbc"
+ ],
+ "sourcemod/translations/zho/rockthevote.phrases.txt": [
+  1060,
+  "b7975a8290dbb295f8578a3099aa25d8c43bfb29268de4cfc9a9cd4aab2aebbf"
+ ],
+ "sourcemod/translations/zho/sounds.phrases.txt": [
+  86,
+  "5532ac4a664ee664a56fca394cbde20612a2d9ade381771eb237fb5c4f87ea77"
+ ],
+ "sourcemod/translations/zho/sqladmins.phrases.txt": [
+  1274,
+  "5306198050b24aff0dac5e55ff2a4be9ab8ba97a9165387904309f0295df3b4b"
+ ]
+}

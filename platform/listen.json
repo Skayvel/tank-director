@@ -1,0 +1,14 @@
+{
+ "left4dhooks.sp": "75315536fb5bdad883d14b780efcd898b30e1e95e26fcececc470c48c079f0cb",
+ "include/left4dhooks.inc": "f7f0bb35846ed20572e1204f68f54792296bcb3955cc8d7a1577e3a6fa1edcf8",
+ "include/left4dhooks_anim.inc": "2b44013ba18bf2c2ed9f5496e115b538196f6d12ee42a1c5c7f1479ae26b72fb",
+ "include/left4dhooks_lux_library.inc": "1b9b4e8261ae57ab2eb67c218db78b85b6305f929f6e8c7d9704b28dce5f2dc8",
+ "include/left4dhooks_silver.inc": "24996bdc431a661e57fbac23bd90d0bb91cfb579311713a42630d8b3be89292a",
+ "include/left4dhooks_stocks.inc": "9f7cb901004e288a943e40d79acdaa963aa4c726987649ee8a93258711789f86",
+ "l4dd/l4dd_forwards.sp": "f84787b69044f9093f282c7fdda2cfbd520ce672a1c644b309b6e1377b2c9ac6",
+ "l4dd/l4dd_gamedata.sp": "aa15d4743d3f76de8ef4176e8f83722219d3bc31e493b35f5de783e7149c76fd",
+ "l4dd/l4dd_natives.sp": "364064eb16c07f8393e32e3e35f1b1268079d87308050bf91636cd5b6aec65eb",
+ "l4dd/l4dd_setup.sp": "da90725bafa0cf86a993fc9436bf471ef5449c5430c6445498e5b7925b140ff5",
+ "l4dd/l4dd_targetfilters.sp": "b4c1b1c14ee34e45415b8dbf9abd67d5e6d73498005be315d2afd37bb30252b1",
+ "l4dd/left4dhooks_changelog.txt": "126be6c1bbc766518087c58779652333a19203d7be1a7ad4cfc213bba0f7e6bd"
+}
